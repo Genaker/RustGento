@@ -12,12 +12,13 @@ use crate::flush::{flush_datetime, flush_decimal, flush_int, flush_price, flush_
 use crate::gallery::collect_gallery;
 use crate::gallery::flush_gallery as flush_gallery_rows;
 use crate::links::{collect_product_links, flush_product_links, link_sku_columns};
+use crate::pg::{self, PgWriteMode};
 use crate::price_bucket::collect_price;
 use crate::sku_lookup::lookup_existing_skus;
 use crate::stock_bucket::collect_stock;
 use crate::tier_prices::{collect_tier_prices, flush_tier_prices};
+use database::Db;
 use entity::{EavAttribute, PRODUCT_ENTITY_TYPE_ID};
-use sqlx::MySqlPool;
 use std::collections::HashMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -73,10 +74,16 @@ impl ImportResult {
 /// concurrently (sqlx's parameterized queries are the raw-SQL path here --
 /// there's no separate ORM layer to toggle).
 pub async fn import_products<R: Read>(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     reader: R,
     opts: ImportOptions,
 ) -> Result<ImportResult, ImportError> {
+    run_import(&pool.into(), reader, opts, PgWriteMode::Insert).await
+}
+
+/// `write_mode` picks how the 5 EAV value tables are written on Postgres; it
+/// changes nothing on MySQL.
+pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOptions, write_mode: PgWriteMode) -> Result<ImportResult, ImportError> {
     let total_start = Instant::now();
     let mut db_time = Duration::ZERO;
 
@@ -84,10 +91,7 @@ pub async fn import_products<R: Read>(
     let total_rows = csv.rows.len();
 
     let attrs_start = Instant::now();
-    let attrs: Vec<EavAttribute> = sqlx::query_as("SELECT * FROM eav_attribute WHERE entity_type_id = ?")
-        .bind(PRODUCT_ENTITY_TYPE_ID)
-        .fetch_all(pool)
-        .await?;
+    let attrs: Vec<EavAttribute> = pool.query("SELECT * FROM eav_attribute WHERE entity_type_id = ?").bind(PRODUCT_ENTITY_TYPE_ID).fetch_all().await?;
     db_time += attrs_start.elapsed();
     let attrs_by_code = AttributesByCode::build(&attrs);
 
@@ -187,23 +191,34 @@ pub async fn import_products<R: Read>(
 
     let mut tasks = tokio::task::JoinSet::new();
     macro_rules! spawn_flush {
-        ($flush_fn:path, $rows:expr) => {{
-            let pool = pool.clone();
+        ($pool:expr, $flush_fn:path, $rows:expr) => {{
+            let pool = $pool.clone();
             let rows = $rows;
             tasks.spawn(async move { $flush_fn(&pool, &rows, batch_size).await });
         }};
     }
-    spawn_flush!(flush_varchar, varchar);
-    spawn_flush!(flush_int, int);
-    spawn_flush!(flush_decimal, decimal);
-    spawn_flush!(flush_text, text);
-    spawn_flush!(flush_datetime, datetime);
-    spawn_flush!(flush_stock, stock_rows);
-    spawn_flush!(flush_price, price_rows);
-    spawn_flush!(flush_categories, category_assignments);
-    spawn_flush!(flush_tier_prices, tier_price_rows);
-    spawn_flush!(flush_product_links, link_rows);
-    spawn_flush!(flush_gallery_rows, gallery_rows);
+    match (pool, write_mode) {
+        (Db::Postgres(pg_pool), PgWriteMode::Copy) => {
+            spawn_flush!(pg_pool, pg::copy_varchar, varchar);
+            spawn_flush!(pg_pool, pg::copy_int, int);
+            spawn_flush!(pg_pool, pg::copy_decimal, decimal);
+            spawn_flush!(pg_pool, pg::copy_text, text);
+            spawn_flush!(pg_pool, pg::copy_datetime, datetime);
+        }
+        _ => {
+            spawn_flush!(pool, flush_varchar, varchar);
+            spawn_flush!(pool, flush_int, int);
+            spawn_flush!(pool, flush_decimal, decimal);
+            spawn_flush!(pool, flush_text, text);
+            spawn_flush!(pool, flush_datetime, datetime);
+        }
+    }
+    spawn_flush!(pool, flush_stock, stock_rows);
+    spawn_flush!(pool, flush_price, price_rows);
+    spawn_flush!(pool, flush_categories, category_assignments);
+    spawn_flush!(pool, flush_tier_prices, tier_price_rows);
+    spawn_flush!(pool, flush_product_links, link_rows);
+    spawn_flush!(pool, flush_gallery_rows, gallery_rows);
 
     {
         let pool = pool.clone();
@@ -277,8 +292,8 @@ mod tests {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
         // Clean slate for this test's SKUs.
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-RUN-TEST-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-RUN-TEST-%'")
+            .execute()
             .await
             .unwrap();
 
@@ -305,8 +320,8 @@ mod tests {
         assert_eq!(result2.created, 0);
         assert_eq!(result2.updated, 2);
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-RUN-TEST-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-RUN-TEST-%'")
+            .execute()
             .await
             .unwrap();
     }
@@ -315,24 +330,24 @@ mod tests {
     async fn type_id_from_csv_is_respected_per_row() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute().await.unwrap();
 
         let csv_data = "sku,type_id\nRUST-IMPORT-TYPE-TEST-1,simple\nRUST-IMPORT-TYPE-TEST-2,configurable\n";
         import_products(&pool, Cursor::new(csv_data.as_bytes().to_vec()), ImportOptions::default()).await.unwrap();
 
-        let simple_type: String = sqlx::query_scalar("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+        let simple_type: String = pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
             .bind("RUST-IMPORT-TYPE-TEST-1")
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
-        let config_type: String = sqlx::query_scalar("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+        let config_type: String = pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
             .bind("RUST-IMPORT-TYPE-TEST-2")
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(simple_type, "simple");
         assert_eq!(config_type, "configurable");
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute().await.unwrap();
     }
 }

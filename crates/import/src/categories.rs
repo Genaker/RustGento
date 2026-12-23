@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::{Db, Tx};
 use entity::{Category, CATEGORY_ENTITY_TYPE_ID};
-use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
 use std::collections::HashMap;
 
 /// One raw (unresolved) product -> category-path pair collected from a CSV
@@ -47,11 +47,11 @@ pub fn collect_categories(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> 
 /// missing category in the path along the way (Magmi's "on the fly category
 /// creator/importer") -- then upserts the resulting product/category
 /// assignments into `catalog_category_product`.
-pub async fn flush_categories(pool: &MySqlPool, assignments: &[CategoryAssignment], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_categories(pool: impl Into<Db>, assignments: &[CategoryAssignment], batch_size: usize) -> Result<(), sqlx::Error> {
     if assignments.is_empty() {
         return Ok(());
     }
-
+    let pool = pool.into();
     let mut tx = pool.begin().await?;
 
     let name_attr_id = find_or_create_category_name_attribute(&mut tx).await?;
@@ -78,67 +78,62 @@ pub async fn flush_categories(pool: &MySqlPool, assignments: &[CategoryAssignmen
     }
 
     for chunk in links.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new("INSERT INTO catalog_category_product (category_id, product_id) ");
-        qb.push_values(chunk, |mut b, (category_id, product_id): &(u64, u64)| {
-            b.push_bind(*category_id).push_bind(*product_id);
+        let mut query = tx.query("INSERT INTO catalog_category_product (category_id, product_id) ");
+        query.push_values(chunk, |values, (category_id, product_id)| {
+            values.push_bind(*category_id).push_bind(*product_id);
         });
-        qb.push(" ON DUPLICATE KEY UPDATE category_id = category_id");
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_keep("category_id");
+        query.execute().await?;
     }
 
     tx.commit().await
 }
 
-async fn find_or_create_category_name_attribute(tx: &mut sqlx::Transaction<'_, MySql>) -> Result<u16, sqlx::Error> {
-    if let Some(id) = sqlx::query_scalar::<_, u16>(
-        "SELECT attribute_id FROM eav_attribute WHERE entity_type_id = ? AND attribute_code = 'name'",
-    )
-    .bind(CATEGORY_ENTITY_TYPE_ID)
-    .fetch_optional(&mut **tx)
-    .await?
+async fn find_or_create_category_name_attribute(tx: &mut Tx) -> Result<u16, sqlx::Error> {
+    if let Some(id) = tx
+        .query("SELECT attribute_id FROM eav_attribute WHERE entity_type_id = ? AND attribute_code = 'name'")
+        .bind(CATEGORY_ENTITY_TYPE_ID)
+        .fetch_scalar_optional()
+        .await?
     {
         return Ok(id);
     }
 
-    let result = sqlx::query(
-        "INSERT INTO eav_attribute (entity_type_id, attribute_code, backend_type) VALUES (?, 'name', 'varchar')",
-    )
-    .bind(CATEGORY_ENTITY_TYPE_ID)
-    .execute(&mut **tx)
-    .await?;
-    Ok(result.last_insert_id() as u16)
+    let id = tx
+        .query("INSERT INTO eav_attribute (entity_type_id, attribute_code, backend_type) VALUES (?, 'name', 'varchar')")
+        .bind(CATEGORY_ENTITY_TYPE_ID)
+        .insert_id("attribute_id")
+        .await?;
+    Ok(id as u16)
 }
 
-async fn find_or_create_root_category(tx: &mut sqlx::Transaction<'_, MySql>) -> Result<Category, sqlx::Error> {
-    if let Some(root) = sqlx::query_as::<_, Category>(
-        "SELECT * FROM catalog_category_entity WHERE parent_id = 0 ORDER BY entity_id LIMIT 1",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    {
+async fn find_or_create_root_category(tx: &mut Tx) -> Result<Category, sqlx::Error> {
+    if let Some(root) = tx.query("SELECT * FROM catalog_category_entity WHERE parent_id = 0 ORDER BY entity_id LIMIT 1").fetch_optional().await? {
         return Ok(root);
     }
 
-    let result = sqlx::query(
-        "INSERT INTO catalog_category_entity (attribute_set_id, parent_id, path, position, level, children_count) \
-         VALUES (3, 0, '1', 0, 0, 0)",
-    )
-    .execute(&mut **tx)
-    .await?;
-    let entity_id = result.last_insert_id();
-    sqlx::query_as::<_, Category>("SELECT * FROM catalog_category_entity WHERE entity_id = ?")
-        .bind(entity_id)
-        .fetch_one(&mut **tx)
-        .await
+    let entity_id = tx
+        .query(
+            "INSERT INTO catalog_category_entity (attribute_set_id, parent_id, path, position, level, children_count) \
+             VALUES (3, 0, '1', 0, 0, 0)",
+        )
+        .insert_id("entity_id")
+        .await?;
+    fetch_category(tx, entity_id).await
+}
+
+async fn fetch_category(tx: &mut Tx, entity_id: u64) -> Result<Category, sqlx::Error> {
+    tx.query("SELECT * FROM catalog_category_entity WHERE entity_id = ?").bind(entity_id).fetch_one().await
 }
 
 /// Walks `path` under `root`, creating any missing category segment, and
 /// returns the leaf category's entity_id. An existing category is matched
 /// by (parent_id, name) via the category name attribute -- there's no
 /// uniqueness constraint enforcing distinct sibling names, so the first
-/// match wins, same as Magento's own CSV importer.
+/// match wins, same as Magento's own CSV importer. Names are compared
+/// without regard to case, as MySQL does by itself and Postgres does not.
 async fn resolve_or_create_category_path(
-    tx: &mut sqlx::Transaction<'_, MySql>,
+    tx: &mut Tx,
     root: &Category,
     path: &[String],
     name_attr_id: u16,
@@ -146,57 +141,51 @@ async fn resolve_or_create_category_path(
     let mut parent = root.clone();
 
     for name in path {
-        let existing_id: Option<u64> = sqlx::query(
-            "SELECT c.entity_id AS entity_id FROM catalog_category_entity c \
-             JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
-             WHERE c.parent_id = ? AND v.attribute_id = ? AND v.store_id = 0 AND v.value = ? \
-             LIMIT 1",
-        )
-        .bind(parent.entity_id)
-        .bind(name_attr_id)
-        .bind(name)
-        .fetch_optional(&mut **tx)
-        .await?
-        .map(|row| row.get::<u64, _>("entity_id"));
+        let existing_id: Option<u64> = tx
+            .query(
+                "SELECT c.entity_id FROM catalog_category_entity c \
+                 JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
+                 WHERE c.parent_id = ? AND v.attribute_id = ? AND v.store_id = 0 AND LOWER(v.value) = LOWER(?) \
+                 ORDER BY c.entity_id LIMIT 1",
+            )
+            .bind(parent.entity_id)
+            .bind(name_attr_id)
+            .bind(name)
+            .fetch_scalar_optional()
+            .await?;
 
         if let Some(id) = existing_id {
-            parent = sqlx::query_as::<_, Category>("SELECT * FROM catalog_category_entity WHERE entity_id = ?")
-                .bind(id)
-                .fetch_one(&mut **tx)
-                .await?;
+            parent = fetch_category(tx, id).await?;
             continue;
         }
 
-        let result = sqlx::query(
-            "INSERT INTO catalog_category_entity (attribute_set_id, parent_id, path, position, level, children_count) \
-             VALUES (3, ?, '', 0, ?, 0)",
-        )
-        .bind(parent.entity_id)
-        .bind(parent.level + 1)
-        .execute(&mut **tx)
-        .await?;
-        let new_id = result.last_insert_id();
+        let new_id = tx
+            .query(
+                "INSERT INTO catalog_category_entity (attribute_set_id, parent_id, path, position, level, children_count) \
+                 VALUES (3, ?, '', 0, ?, 0)",
+            )
+            .bind(parent.entity_id)
+            .bind(parent.level + 1)
+            .insert_id("entity_id")
+            .await?;
         let new_path = format!("{}/{}", parent.path, new_id);
-        sqlx::query("UPDATE catalog_category_entity SET path = ? WHERE entity_id = ?")
+        tx.query("UPDATE catalog_category_entity SET path = ? WHERE entity_id = ?")
             .bind(&new_path)
             .bind(new_id)
-            .execute(&mut **tx)
+            .execute()
             .await?;
-        sqlx::query("UPDATE catalog_category_entity SET children_count = children_count + 1 WHERE entity_id = ?")
+        tx.query("UPDATE catalog_category_entity SET children_count = children_count + 1 WHERE entity_id = ?")
             .bind(parent.entity_id)
-            .execute(&mut **tx)
+            .execute()
             .await?;
-        sqlx::query("INSERT INTO catalog_category_entity_varchar (attribute_id, store_id, entity_id, value) VALUES (?, 0, ?, ?)")
+        tx.query("INSERT INTO catalog_category_entity_varchar (attribute_id, store_id, entity_id, value) VALUES (?, 0, ?, ?)")
             .bind(name_attr_id)
             .bind(new_id)
             .bind(name)
-            .execute(&mut **tx)
+            .execute()
             .await?;
 
-        parent = sqlx::query_as::<_, Category>("SELECT * FROM catalog_category_entity WHERE entity_id = ?")
-            .bind(new_id)
-            .fetch_one(&mut **tx)
-            .await?;
+        parent = fetch_category(tx, new_id).await?;
     }
 
     Ok(parent.entity_id)
@@ -266,12 +255,11 @@ mod tests {
     async fn flush_categories_creates_hierarchy_and_assigns_product() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute(&pool).await.unwrap();
-        let result = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-CAT-TEST-1')")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute().await.unwrap();
+        let product_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-CAT-TEST-1')")
+            .insert_id("entity_id")
             .await
             .unwrap();
-        let product_id = result.last_insert_id();
 
         let unique_root = format!("Rust Test Root {product_id}");
         let unique_child = format!("Rust Test Child {product_id}");
@@ -282,64 +270,64 @@ mod tests {
 
         flush_categories(&pool, &assignments, 500).await.unwrap();
 
-        let leaf_id: u64 = sqlx::query_scalar(
+        let leaf_id: u64 = pool.query(
             "SELECT c.entity_id FROM catalog_category_entity c \
              JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
              WHERE v.value = ?",
         )
         .bind(&unique_child)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
-        let root_id: u64 = sqlx::query_scalar(
+        let root_id: u64 = pool.query(
             "SELECT c.entity_id FROM catalog_category_entity c \
              JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
              WHERE v.value = ?",
         )
         .bind(&unique_root)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
 
         let linked_product: u64 =
-            sqlx::query_scalar("SELECT product_id FROM catalog_category_product WHERE category_id = ?")
+            pool.query("SELECT product_id FROM catalog_category_product WHERE category_id = ?")
                 .bind(leaf_id)
-                .fetch_one(&pool)
+                .fetch_scalar()
                 .await
                 .unwrap();
         assert_eq!(linked_product, product_id);
 
         // Reimport must not duplicate the category or the link.
         flush_categories(&pool, &assignments, 500).await.unwrap();
-        let link_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_category_product WHERE category_id = ?")
+        let link_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_category_product WHERE category_id = ?")
             .bind(leaf_id)
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(link_count, 1, "upsert must not duplicate the link on reimport");
-        let category_count: i64 = sqlx::query_scalar(
+        let category_count: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_category_entity_varchar WHERE value IN (?, ?)",
         )
         .bind(&unique_root)
         .bind(&unique_child)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(category_count, 2, "reimport must not recreate the path");
 
-        sqlx::query("DELETE FROM catalog_category_product WHERE category_id = ?").bind(leaf_id).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_category_entity_varchar WHERE entity_id IN (?, ?)")
+        pool.query("DELETE FROM catalog_category_product WHERE category_id = ?").bind(leaf_id).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_category_entity_varchar WHERE entity_id IN (?, ?)")
             .bind(leaf_id)
             .bind(root_id)
-            .execute(&pool)
+            .execute()
             .await
             .unwrap();
-        sqlx::query("DELETE FROM catalog_category_entity WHERE entity_id IN (?, ?)")
+        pool.query("DELETE FROM catalog_category_entity WHERE entity_id IN (?, ?)")
             .bind(leaf_id)
             .bind(root_id)
-            .execute(&pool)
+            .execute()
             .await
             .unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute().await.unwrap();
     }
 }

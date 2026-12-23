@@ -1,7 +1,7 @@
 use crate::csv_parse::ParsedCsv;
 use crate::price_bucket::PRICE_WEBSITE_ID;
+use database::Db;
 use entity::TierPrice;
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 
 /// Collects the "tier_prices" column: a "|"-separated list of
@@ -71,29 +71,38 @@ pub fn collect_tier_prices(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) ->
     (rows, warnings)
 }
 
+/// A quantity as the `decimal(12,4)` column keeps it, so that two entries
+/// that become equal when stored count as the same key.
+fn stored_qty(qty: f64) -> i64 {
+    (qty * 10_000.0).round() as i64
+}
+
 /// Upserts buffered tier/group price rows, keyed on the same (entity_id,
 /// all_groups, customer_group_id, qty, website_id) tuple Magento itself
 /// uses to distinguish price breaks.
-pub async fn flush_tier_prices(pool: &MySqlPool, rows: &[TierPrice], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_tier_prices(pool: impl Into<Db>, rows: &[TierPrice], batch_size: usize) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
+    let rows = pool.upsert_rows(rows, |row| (row.entity_id, row.all_groups, row.customer_group_id, stored_qty(row.qty), row.website_id));
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new(
+        let mut query = tx.query(
             "INSERT INTO catalog_product_entity_tier_price \
              (entity_id, all_groups, customer_group_id, qty, value, website_id) ",
         );
-        qb.push_values(chunk, |mut b, row: &TierPrice| {
-            b.push_bind(row.entity_id)
+        query.push_values(chunk, |values, row| {
+            values
+                .push_bind(row.entity_id)
                 .push_bind(row.all_groups)
                 .push_bind(row.customer_group_id)
                 .push_bind(row.qty)
                 .push_bind(row.value)
                 .push_bind(row.website_id);
         });
-        qb.push(" ON DUPLICATE KEY UPDATE value = VALUES(value)");
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["entity_id", "all_groups", "customer_group_id", "qty", "website_id"], &["value"]);
+        query.execute().await?;
     }
     tx.commit().await
 }
@@ -158,12 +167,11 @@ mod tests {
     async fn flush_upserts_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-TIER-TEST-1'").execute(&pool).await.unwrap();
-        let result = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-TIER-TEST-1')")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-TIER-TEST-1'").execute().await.unwrap();
+        let entity_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-TIER-TEST-1')")
+            .insert_id("entity_id")
             .await
             .unwrap();
-        let entity_id = result.last_insert_id();
 
         let rows = vec![TierPrice {
             value_id: 0,
@@ -182,23 +190,20 @@ mod tests {
         updated[0].value = 6.99;
         flush_tier_prices(&pool, &updated, 500).await.unwrap();
 
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_entity_tier_price WHERE entity_id = ?")
+        let count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_entity_tier_price WHERE entity_id = ?")
             .bind(entity_id)
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(count, 1, "upsert must update in place, not insert a duplicate");
-        // CAST needed because sqlx's MySQL driver won't decode a DECIMAL
-        // column straight into f64 -- binding f64 into an INSERT tolerates
-        // it fine, only strict decode on the way back does not.
-        let value: f64 = sqlx::query_scalar("SELECT CAST(value AS DOUBLE) FROM catalog_product_entity_tier_price WHERE entity_id = ?")
+        let value: f64 = pool.query("SELECT value FROM catalog_product_entity_tier_price WHERE entity_id = ?")
             .bind(entity_id)
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(value, 6.99);
 
-        sqlx::query("DELETE FROM catalog_product_entity_tier_price WHERE entity_id = ?").bind(entity_id).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-TIER-TEST-1'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity_tier_price WHERE entity_id = ?").bind(entity_id).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-TIER-TEST-1'").execute().await.unwrap();
     }
 }

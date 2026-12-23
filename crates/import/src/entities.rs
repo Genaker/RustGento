@@ -1,4 +1,4 @@
-use sqlx::{MySql, MySqlPool, QueryBuilder};
+use database::Db;
 use std::collections::HashMap;
 
 /// A new product entity to insert: its SKU and its `type_id` (read from the
@@ -10,16 +10,10 @@ pub struct NewProduct {
 }
 
 /// Bulk-inserts new `catalog_product_entity` rows for SKUs that don't
-/// already exist, returning the newly assigned `sku -> entity_id` mapping.
-///
-/// Relies on MySQL/InnoDB's guarantee that a single multi-row `INSERT` into
-/// an `AUTO_INCREMENT` primary key produces *consecutive* IDs starting from
-/// the one `LAST_INSERT_ID()` reports for that statement (the default
-/// `innodb_autoinc_lock_type=1` "consecutive" lock mode) -- the same trick
-/// Go's CE-path bulk insert relies on, just via GORM's batch `Create` instead
-/// of a hand-built statement.
+/// already exist, returning the newly assigned `sku -> entity_id` mapping
+/// (see `database::Query::insert_ids` for how each database reports the ids).
 pub async fn insert_new_products(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     entries: &[NewProduct],
     attribute_set_id: u16,
     batch_size: usize,
@@ -28,19 +22,16 @@ pub async fn insert_new_products(
     if entries.is_empty() {
         return Ok(map);
     }
+    let pool = pool.into();
 
     for chunk in entries.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> =
-            QueryBuilder::new("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) ");
-        qb.push_values(chunk, |mut b, entry: &NewProduct| {
-            b.push_bind(attribute_set_id).push_bind(&entry.type_id).push_bind(&entry.sku);
+        let mut query = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) ");
+        query.push_values(chunk, |values, entry| {
+            values.push_bind(attribute_set_id).push_bind(&entry.type_id).push_bind(&entry.sku);
         });
 
-        let result = qb.build().execute(pool).await?;
-        let first_id = result.last_insert_id();
-        for (i, entry) in chunk.iter().enumerate() {
-            map.insert(entry.sku.clone(), first_id + i as u64);
-        }
+        let ids = query.insert_ids("entity_id", chunk.len()).await?;
+        map.extend(chunk.iter().map(|entry| entry.sku.clone()).zip(ids));
     }
 
     Ok(map)
@@ -51,7 +42,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn inserts_new_products_and_assigns_consecutive_ids() {
+    async fn inserts_new_products_and_reports_their_ids() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
         // Unique, timestamp-free SKUs so repeated test runs don't collide --
@@ -64,22 +55,21 @@ mod tests {
         ];
 
         // Clean up any leftovers from a prior failed run before asserting.
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-ENTITIES-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-ENTITIES-%'")
+            .execute()
             .await
             .unwrap();
 
         let inserted = insert_new_products(&pool, &entries, 4, 500).await.unwrap();
 
         assert_eq!(inserted.len(), 3);
-        let id1 = inserted["RUST-IMPORT-TEST-ENTITIES-1"];
-        let id2 = inserted["RUST-IMPORT-TEST-ENTITIES-2"];
-        let id3 = inserted["RUST-IMPORT-TEST-ENTITIES-3"];
-        assert_eq!(id2, id1 + 1, "consecutive IDs within one multi-row insert");
-        assert_eq!(id3, id1 + 2);
+        for (sku, id) in &inserted {
+            let stored: u64 = pool.query("SELECT entity_id FROM catalog_product_entity WHERE sku = ?").bind(sku).fetch_scalar().await.unwrap();
+            assert_eq!(*id, stored, "the id reported for {sku}");
+        }
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-ENTITIES-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-ENTITIES-%'")
+            .execute()
             .await
             .unwrap();
     }
@@ -99,30 +89,30 @@ mod tests {
             NewProduct { sku: "RUST-IMPORT-TEST-TYPES-SIMPLE".to_string(), type_id: "simple".to_string() },
             NewProduct { sku: "RUST-IMPORT-TEST-TYPES-CONFIG".to_string(), type_id: "configurable".to_string() },
         ];
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-TYPES-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-TYPES-%'")
+            .execute()
             .await
             .unwrap();
 
         insert_new_products(&pool, &entries, 4, 500).await.unwrap();
 
         let simple_type: String =
-            sqlx::query_scalar("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+            pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
                 .bind("RUST-IMPORT-TEST-TYPES-SIMPLE")
-                .fetch_one(&pool)
+                .fetch_scalar()
                 .await
                 .unwrap();
         let config_type: String =
-            sqlx::query_scalar("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+            pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
                 .bind("RUST-IMPORT-TEST-TYPES-CONFIG")
-                .fetch_one(&pool)
+                .fetch_scalar()
                 .await
                 .unwrap();
         assert_eq!(simple_type, "simple");
         assert_eq!(config_type, "configurable");
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-TYPES-%'")
-            .execute(&pool)
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TEST-TYPES-%'")
+            .execute()
             .await
             .unwrap();
     }

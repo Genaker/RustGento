@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{is_select_option_type, is_valid_option_type, ProductOptionTypeValue};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,55 +201,40 @@ fn parse_option_value(sku: &str, option_title: &str, choice: &str, pos: i64) -> 
 /// matching how Magento's own admin option editor behaves (a save always
 /// rewrites the whole set, not a merge), so reimporting the same CSV is
 /// idempotent rather than accumulating duplicate options every run.
-pub async fn flush_custom_options(pool: &MySqlPool, products: &[ProductCustomOptions], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_custom_options(pool: impl Into<Db>, products: &[ProductCustomOptions], batch_size: usize) -> Result<(), sqlx::Error> {
     if products.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
     let mut tx = pool.begin().await?;
 
     let product_ids: Vec<u64> = products.iter().map(|p| p.product_id).collect();
-    let placeholders = vec!["?"; product_ids.len()].join(",");
 
-    let existing_option_ids: Vec<u64> = {
-        let sql = format!("SELECT option_id FROM catalog_product_option WHERE product_id IN ({placeholders})");
-        let mut q = sqlx::query_scalar(&sql);
-        for id in &product_ids {
-            q = q.bind(id);
-        }
-        q.fetch_all(&mut *tx).await?
-    };
+    let mut query = tx.query("SELECT option_id FROM catalog_product_option WHERE product_id IN ");
+    query.push_list(product_ids.iter().copied());
+    let existing_option_ids: Vec<u64> = query.fetch_scalars().await?;
     if !existing_option_ids.is_empty() {
-        let ph = vec!["?"; existing_option_ids.len()].join(",");
-        let sql = format!("DELETE FROM catalog_product_option_type_value WHERE option_id IN ({ph})");
-        let mut q = sqlx::query(&sql);
-        for id in &existing_option_ids {
-            q = q.bind(id);
-        }
-        q.execute(&mut *tx).await?;
+        let mut query = tx.query("DELETE FROM catalog_product_option_type_value WHERE option_id IN ");
+        query.push_list(existing_option_ids);
+        query.execute().await?;
     }
-    {
-        let sql = format!("DELETE FROM catalog_product_option WHERE product_id IN ({placeholders})");
-        let mut q = sqlx::query(&sql);
-        for id in &product_ids {
-            q = q.bind(id);
-        }
-        q.execute(&mut *tx).await?;
-    }
+    let mut query = tx.query("DELETE FROM catalog_product_option WHERE product_id IN ");
+    query.push_list(product_ids);
+    query.execute().await?;
 
     // Flatten every option across every product into one list so it can be
     // bulk-inserted in chunked multi-row INSERTs instead of one INSERT per
-    // option -- each chunk's option_ids are computed from LAST_INSERT_ID()
-    // plus offset, the same consecutive-auto-increment trick flush_gallery
-    // already uses for catalog_product_entity_media_gallery.
+    // option.
     let flat: Vec<(u64, &CustomOption)> = products.iter().flat_map(|p| p.options.iter().map(move |opt| (p.product_id, opt))).collect();
 
     let mut option_ids = Vec::with_capacity(flat.len());
     for chunk in flat.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new(
+        let mut query = tx.query(
             "INSERT INTO catalog_product_option (product_id, type, title, is_require, price, price_type, sku, max_characters, sort_order) ",
         );
-        qb.push_values(chunk, |mut b, (product_id, opt): &(u64, &CustomOption)| {
-            b.push_bind(*product_id as u32)
+        query.push_values(chunk, |values, (product_id, opt)| {
+            values
+                .push_bind(*product_id as u32)
                 .push_bind(&opt.option_type)
                 .push_bind(&opt.title)
                 .push_bind(opt.is_require)
@@ -259,9 +244,7 @@ pub async fn flush_custom_options(pool: &MySqlPool, products: &[ProductCustomOpt
                 .push_bind(opt.max_characters)
                 .push_bind(opt.sort_order);
         });
-        let result = qb.build().execute(&mut *tx).await?;
-        let first_id = result.last_insert_id();
-        option_ids.extend((0..chunk.len() as u64).map(|i| first_id + i));
+        option_ids.extend(query.insert_ids("option_id", chunk.len()).await?);
     }
 
     let mut value_rows = Vec::new();
@@ -280,12 +263,11 @@ pub async fn flush_custom_options(pool: &MySqlPool, products: &[ProductCustomOpt
         }
     }
     for chunk in value_rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> =
-            QueryBuilder::new("INSERT INTO catalog_product_option_type_value (option_id, title, price, price_type, sku, sort_order) ");
-        qb.push_values(chunk, |mut b, v: &ProductOptionTypeValue| {
-            b.push_bind(v.option_id).push_bind(&v.title).push_bind(v.price).push_bind(&v.price_type).push_bind(&v.sku).push_bind(v.sort_order);
+        let mut query = tx.query("INSERT INTO catalog_product_option_type_value (option_id, title, price, price_type, sku, sort_order) ");
+        query.push_values(chunk, |values, v| {
+            values.push_bind(v.option_id).push_bind(&v.title).push_bind(v.price).push_bind(&v.price_type).push_bind(&v.sku).push_bind(v.sort_order);
         });
-        qb.build().execute(&mut *tx).await?;
+        query.execute().await?;
     }
 
     tx.commit().await
@@ -389,9 +371,9 @@ mod tests {
     async fn flush_replaces_fully_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-OPT-TEST-1'").execute(&pool).await.unwrap();
-        let product_id = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-OPT-TEST-1')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-OPT-TEST-1'").execute().await.unwrap();
+        let product_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-OPT-TEST-1')")
+            .insert_id("entity_id").await.unwrap();
 
         let first = vec![ProductCustomOptions {
             product_id,
@@ -412,30 +394,30 @@ mod tests {
         }];
         flush_custom_options(&pool, &second, 500).await.unwrap();
 
-        let option_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_option WHERE product_id = ?")
-            .bind(product_id as u32).fetch_one(&pool).await.unwrap();
+        let option_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_option WHERE product_id = ?")
+            .bind(product_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(option_count, 1, "full replace, not accumulation");
-        let title: String = sqlx::query_scalar("SELECT title FROM catalog_product_option WHERE product_id = ?")
-            .bind(product_id as u32).fetch_one(&pool).await.unwrap();
+        let title: String = pool.query("SELECT title FROM catalog_product_option WHERE product_id = ?")
+            .bind(product_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(title, "Color");
 
-        let orphaned_values: i64 = sqlx::query_scalar(
+        let orphaned_values: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_option_type_value WHERE option_id NOT IN (SELECT option_id FROM catalog_product_option)",
         )
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(orphaned_values, 0, "old option's type values must be cleaned up");
 
-        sqlx::query(
-            "DELETE v FROM catalog_product_option_type_value v \
-             JOIN catalog_product_option o ON o.option_id = v.option_id WHERE o.product_id = ?",
+        pool.query(
+            "DELETE FROM catalog_product_option_type_value \
+             WHERE option_id IN (SELECT option_id FROM catalog_product_option WHERE product_id = ?)",
         )
         .bind(product_id as u32)
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
-        sqlx::query("DELETE FROM catalog_product_option WHERE product_id = ?").bind(product_id as u32).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-OPT-TEST-1'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_option WHERE product_id = ?").bind(product_id as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-OPT-TEST-1'").execute().await.unwrap();
     }
 }

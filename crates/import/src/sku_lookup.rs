@@ -1,4 +1,4 @@
-use sqlx::MySqlPool;
+use database::{Db, Int};
 use std::collections::HashMap;
 
 /// Batch-resolves `sku -> entity_id` for already-existing products, chunking
@@ -6,7 +6,7 @@ use std::collections::HashMap;
 /// parameter ceiling -- same role as Go's batched `SELECT entity_id, sku ...
 /// WHERE sku IN (...)` loop in `import_service.go`.
 pub async fn lookup_existing_skus(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     skus: &[String],
     batch_size: usize,
 ) -> Result<HashMap<String, u64>, sqlx::Error> {
@@ -14,18 +14,13 @@ pub async fn lookup_existing_skus(
     if skus.is_empty() {
         return Ok(map);
     }
+    let pool = pool.into();
 
     for chunk in skus.chunks(batch_size.max(1)) {
-        let placeholders = vec!["?"; chunk.len()].join(",");
-        let sql = format!("SELECT entity_id, sku FROM catalog_product_entity WHERE sku IN ({placeholders})");
-
-        let mut query = sqlx::query_as::<_, (u64, String)>(&sql);
-        for sku in chunk {
-            query = query.bind(sku);
-        }
-        let rows = query.fetch_all(pool).await?;
-        for (entity_id, sku) in rows {
-            map.insert(sku, entity_id);
+        let mut query = pool.query("SELECT entity_id, sku FROM catalog_product_entity WHERE sku IN ");
+        query.push_list(chunk);
+        for (entity_id, sku) in query.fetch_all::<(Int, String)>().await? {
+            map.insert(sku, entity_id.try_into().map_err(sqlx::Error::Decode)?);
         }
     }
 
@@ -43,7 +38,7 @@ mod tests {
         // actually connecting, so this proves the early return happens
         // before any real `sqlx` call reaches the network -- no live DB
         // needed for this specific case.
-        let pool = MySqlPool::connect_lazy("mysql://user:pass@127.0.0.1:1/db").unwrap();
+        let pool = sqlx::MySqlPool::connect_lazy("mysql://user:pass@127.0.0.1:1/db").unwrap();
         let result = lookup_existing_skus(&pool, &[], 500).await.unwrap();
         assert!(result.is_empty());
     }

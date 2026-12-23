@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{ProductLink, LINK_TYPE_CROSSSELL, LINK_TYPE_GROUPED, LINK_TYPE_RELATED, LINK_TYPE_UPSELL};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 
 /// Maps each CSV column to the link type it produces. Each column is a
@@ -85,19 +85,20 @@ pub fn collect_product_links(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) 
 
 /// Upserts buffered product link rows, keyed on Magento's own
 /// (product_id, linked_product_id, link_type_id) uniqueness rule.
-pub async fn flush_product_links(pool: &MySqlPool, rows: &[ProductLink], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_product_links(pool: impl Into<Db>, rows: &[ProductLink], batch_size: usize) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
+    let rows = pool.upsert_rows(rows, |row| (row.product_id, row.linked_product_id, row.link_type_id));
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> =
-            QueryBuilder::new("INSERT INTO catalog_product_link (product_id, linked_product_id, link_type_id, position) ");
-        qb.push_values(chunk, |mut b, row: &ProductLink| {
-            b.push_bind(row.product_id).push_bind(row.linked_product_id).push_bind(row.link_type_id).push_bind(row.position);
+        let mut query = tx.query("INSERT INTO catalog_product_link (product_id, linked_product_id, link_type_id, position) ");
+        query.push_values(chunk, |values, row| {
+            values.push_bind(row.product_id).push_bind(row.linked_product_id).push_bind(row.link_type_id).push_bind(row.position);
         });
-        qb.push(" ON DUPLICATE KEY UPDATE position = VALUES(position)");
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["link_type_id", "product_id", "linked_product_id"], &["position"]);
+        query.execute().await?;
     }
     tx.commit().await
 }
@@ -161,24 +162,24 @@ mod tests {
     async fn flush_upserts_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute(&pool).await.unwrap();
-        let a = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-A')")
-            .execute(&pool).await.unwrap().last_insert_id();
-        let b = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-B')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute().await.unwrap();
+        let a = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-A')")
+            .insert_id("entity_id").await.unwrap();
+        let b = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-B')")
+            .insert_id("entity_id").await.unwrap();
 
         let rows = vec![ProductLink { link_id: 0, product_id: a as u32, linked_product_id: b as u32, link_type_id: LINK_TYPE_RELATED, position: 0 }];
         flush_product_links(&pool, &rows, 500).await.unwrap();
         flush_product_links(&pool, &rows, 500).await.unwrap();
 
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_link WHERE product_id = ?")
+        let count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_link WHERE product_id = ?")
             .bind(a as u32)
-            .fetch_one(&pool)
+            .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(count, 1, "upsert must not duplicate on reimport");
 
-        sqlx::query("DELETE FROM catalog_product_link WHERE product_id = ?").bind(a as u32).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_link WHERE product_id = ?").bind(a as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute().await.unwrap();
     }
 }

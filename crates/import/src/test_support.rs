@@ -1,4 +1,5 @@
-//! Shared test-only helper for connecting to a live MySQL instance.
+//! Shared test-only helper for connecting to a live MySQL instance, or
+//! a Postgres one when `GOGENTO_TEST_DATABASE_URL` is a `postgres://` URL.
 //!
 //! Mirrors Go's `magentoTestDB` in `tests/integration/magento_db_test.go`:
 //! try to connect, and if that fails, skip the test rather than failing --
@@ -6,8 +7,7 @@
 //! while giving full real-database coverage whenever `gogento-mysql` (the
 //! container this project's benchmarks run against) is reachable.
 
-use sqlx::mysql::MySqlPoolOptions;
-use sqlx::MySqlPool;
+use database::Db;
 use std::time::Duration;
 
 const DEFAULT_TEST_DATABASE_URL: &str = "mysql://magento:magento@127.0.0.1:3309/magento";
@@ -19,7 +19,7 @@ const DEFAULT_TEST_DATABASE_URL: &str = "mysql://magento:magento@127.0.0.1:3309/
 /// "not running" from "just slow to accept connections".
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub async fn test_pool() -> Option<MySqlPool> {
+pub async fn test_pool() -> Option<Db> {
     let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| DEFAULT_TEST_DATABASE_URL.to_string());
     connect_or_none(&url).await
 }
@@ -28,8 +28,8 @@ pub async fn test_pool() -> Option<MySqlPool> {
 /// be exercised directly with a deliberately unreachable URL, without
 /// touching the shared `GOGENTO_TEST_DATABASE_URL` env var (which every
 /// other test in this crate also reads).
-async fn connect_or_none(url: &str) -> Option<MySqlPool> {
-    match MySqlPoolOptions::new().acquire_timeout(PROBE_TIMEOUT).connect(url).await {
+async fn connect_or_none(url: &str) -> Option<Db> {
+    match Db::connect(url, PROBE_TIMEOUT).await {
         Ok(pool) => Some(pool),
         Err(e) => {
             eprintln!("skipping: cannot connect to test database at {url}: {e}");

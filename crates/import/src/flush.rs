@@ -1,16 +1,19 @@
 use crate::eav_bucket::EavValue;
 use chrono::NaiveDateTime;
+use database::Db;
 use entity::{ProductIndexPrice, StockItem};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
+
+/// The unique key of all five EAV value tables.
+pub(crate) const EAV_KEY: [&str; 3] = ["entity_id", "attribute_id", "store_id"];
+
+pub(crate) fn eav_key<T>(row: &EavValue<T>) -> (u64, u16, u16) {
+    (row.entity_id, row.attribute_id, row.store_id)
+}
 
 /// Generates one `flush_<name>` function per EAV value table. All five
 /// tables share an identical shape (`entity_id, attribute_id, store_id,
-/// value`) and upsert rule (`value = VALUES(value)`); only the table name and
-/// value type differ, so a macro removes the repetition without fighting
-/// `sqlx::query_builder::Separated`'s lifetime parameters across a generic
-/// function boundary (the two realistic alternatives: five hand-written
-/// near-duplicates, or a generic fn whose closure-parameter type can't be
-/// named cleanly -- the macro is the least awkward of the three).
+/// value`) and upsert rule (the new value replaces the old one); only the
+/// table name and value type differ.
 ///
 /// All chunks for a given table are wrapped in a single explicit transaction
 /// rather than left to auto-commit per statement: each `execute()` on a bare
@@ -22,28 +25,27 @@ macro_rules! impl_eav_flush {
     ($fn_name:ident, $table:literal, $value_ty:ty) => {
         #[doc = concat!("Batched upsert into `", $table, "`.")]
         pub async fn $fn_name(
-            pool: &MySqlPool,
+            pool: impl Into<Db>,
             rows: &[EavValue<$value_ty>],
             batch_size: usize,
         ) -> Result<(), sqlx::Error> {
             if rows.is_empty() {
                 return Ok(());
             }
+            let pool = pool.into();
+            let rows = pool.upsert_rows(rows, eav_key);
             let mut tx = pool.begin().await?;
             for chunk in rows.chunks(batch_size.max(1)) {
-                let mut qb: QueryBuilder<MySql> = QueryBuilder::new(concat!(
+                let mut query = tx.query(concat!(
                     "INSERT INTO ",
                     $table,
                     " (entity_id, attribute_id, store_id, value) "
                 ));
-                qb.push_values(chunk, |mut b, row: &EavValue<$value_ty>| {
-                    b.push_bind(row.entity_id)
-                        .push_bind(row.attribute_id)
-                        .push_bind(row.store_id)
-                        .push_bind(row.value.clone());
+                query.push_values(chunk, |values, row| {
+                    values.push_bind(row.entity_id).push_bind(row.attribute_id).push_bind(row.store_id).push_bind(&row.value);
                 });
-                qb.push(" ON DUPLICATE KEY UPDATE value = VALUES(value)");
-                qb.build().execute(&mut *tx).await?;
+                query.on_conflict_update(&EAV_KEY, &["value"]);
+                query.execute().await?;
             }
             tx.commit().await?;
             Ok(())
@@ -59,18 +61,21 @@ impl_eav_flush!(flush_datetime, "catalog_product_entity_datetime", NaiveDateTime
 
 /// Batched upsert into `cataloginventory_stock_item`, keyed on
 /// `(product_id, stock_id)` -- matches Go's `flushStock`.
-pub async fn flush_stock(pool: &MySqlPool, rows: &[StockItem], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_stock(pool: impl Into<Db>, rows: &[StockItem], batch_size: usize) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
+    let rows = pool.upsert_rows(rows, |row| (row.product_id, row.stock_id));
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new(
+        let mut query = tx.query(
             "INSERT INTO cataloginventory_stock_item \
              (product_id, stock_id, qty, is_in_stock, manage_stock, min_qty, min_sale_qty, max_sale_qty) ",
         );
-        qb.push_values(chunk, |mut b, row: &StockItem| {
-            b.push_bind(row.product_id)
+        query.push_values(chunk, |values, row| {
+            values
+                .push_bind(row.product_id)
                 .push_bind(row.stock_id)
                 .push_bind(row.qty)
                 .push_bind(row.is_in_stock)
@@ -79,12 +84,8 @@ pub async fn flush_stock(pool: &MySqlPool, rows: &[StockItem], batch_size: usize
                 .push_bind(row.min_sale_qty)
                 .push_bind(row.max_sale_qty);
         });
-        qb.push(
-            " ON DUPLICATE KEY UPDATE qty = VALUES(qty), is_in_stock = VALUES(is_in_stock), \
-              manage_stock = VALUES(manage_stock), min_qty = VALUES(min_qty), \
-              min_sale_qty = VALUES(min_sale_qty), max_sale_qty = VALUES(max_sale_qty)",
-        );
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["product_id", "stock_id"], &["qty", "is_in_stock", "manage_stock", "min_qty", "min_sale_qty", "max_sale_qty"]);
+        query.execute().await?;
     }
     tx.commit().await?;
     Ok(())
@@ -92,18 +93,21 @@ pub async fn flush_stock(pool: &MySqlPool, rows: &[StockItem], batch_size: usize
 
 /// Batched upsert into `catalog_product_index_price`, keyed on
 /// `(entity_id, customer_group_id, website_id)` -- matches Go's `flushPrice`.
-pub async fn flush_price(pool: &MySqlPool, rows: &[ProductIndexPrice], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_price(pool: impl Into<Db>, rows: &[ProductIndexPrice], batch_size: usize) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
+    let rows = pool.upsert_rows(rows, |row| (row.entity_id, row.customer_group_id, row.website_id));
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new(
+        let mut query = tx.query(
             "INSERT INTO catalog_product_index_price \
              (entity_id, customer_group_id, website_id, tax_class_id, price, final_price, min_price, max_price, tier_price) ",
         );
-        qb.push_values(chunk, |mut b, row: &ProductIndexPrice| {
-            b.push_bind(row.entity_id)
+        query.push_values(chunk, |values, row| {
+            values
+                .push_bind(row.entity_id)
                 .push_bind(row.customer_group_id)
                 .push_bind(row.website_id)
                 .push_bind(row.tax_class_id)
@@ -113,11 +117,8 @@ pub async fn flush_price(pool: &MySqlPool, rows: &[ProductIndexPrice], batch_siz
                 .push_bind(row.max_price)
                 .push_bind(row.tier_price);
         });
-        qb.push(
-            " ON DUPLICATE KEY UPDATE price = VALUES(price), final_price = VALUES(final_price), \
-              min_price = VALUES(min_price), max_price = VALUES(max_price), tier_price = VALUES(tier_price)",
-        );
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["entity_id", "customer_group_id", "website_id"], &["price", "final_price", "min_price", "max_price", "tier_price"]);
+        query.execute().await?;
     }
     tx.commit().await?;
     Ok(())
@@ -140,25 +141,24 @@ mod tests {
     /// is a race -- one test's cleanup can wipe another test's in-flight
     /// data mid-run. Distinct SKUs per test sidesteps that entirely instead
     /// of serializing tests with a lock.
-    async fn scratch_product(pool: &MySqlPool, sku: &str) -> u64 {
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = ?")
+    async fn scratch_product(pool: &Db, sku: &str) -> u64 {
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = ?")
             .bind(sku)
-            .execute(pool)
+            .execute()
             .await
             .expect("pre-test cleanup delete must succeed");
 
-        sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', ?)")
+        pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', ?)")
             .bind(sku)
-            .execute(pool)
+            .insert_id("entity_id")
             .await
             .expect("scratch product insert must succeed")
-            .last_insert_id()
     }
 
-    async fn delete_scratch_product(pool: &MySqlPool, sku: &str) {
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = ?")
+    async fn delete_scratch_product(pool: &Db, sku: &str) {
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = ?")
             .bind(sku)
-            .execute(pool)
+            .execute()
             .await
             .expect("scratch product cleanup delete must succeed");
     }
@@ -168,28 +168,28 @@ mod tests {
         let Some(pool) = crate::test_support::test_pool().await else { return };
         let entity_id = scratch_product(&pool, "RUST-FLUSH-TEST-VARCHAR").await;
 
-        let rows = vec![EavValue { entity_id, attribute_id: 65000, store_id: 0, value: "rust test value".to_string() }];
+        let rows = vec![EavValue { entity_id, attribute_id: 32000, store_id: 0, value: "rust test value".to_string() }];
         flush_varchar(&pool, &rows, 500).await.unwrap();
 
-        let value: String = sqlx::query_scalar(
+        let value: String = pool.query(
             "SELECT value FROM catalog_product_entity_varchar WHERE entity_id = ? AND attribute_id = ?",
         )
         .bind(entity_id)
-        .bind(65000u16)
-        .fetch_one(&pool)
+        .bind(32000u16)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(value, "rust test value");
 
         // Upsert again with a new value -- should update, not duplicate.
-        let rows = vec![EavValue { entity_id, attribute_id: 65000, store_id: 0, value: "updated value".to_string() }];
+        let rows = vec![EavValue { entity_id, attribute_id: 32000, store_id: 0, value: "updated value".to_string() }];
         flush_varchar(&pool, &rows, 500).await.unwrap();
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_entity_varchar WHERE entity_id = ? AND attribute_id = ?",
         )
         .bind(entity_id)
-        .bind(65000u16)
-        .fetch_one(&pool)
+        .bind(32000u16)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(count, 1, "upsert must update in place, not insert a duplicate row");
@@ -218,12 +218,12 @@ mod tests {
         }];
         flush_stock(&pool, &rows, 500).await.unwrap();
 
-        let qty: f64 = sqlx::query_scalar(
+        let qty: f64 = pool.query(
             "SELECT qty FROM cataloginventory_stock_item WHERE product_id = ? AND stock_id = ?",
         )
         .bind(entity_id)
         .bind(DEFAULT_STOCK_ID)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(qty, 42.0);
@@ -249,11 +249,11 @@ mod tests {
         }];
         flush_price(&pool, &rows, 500).await.unwrap();
 
-        let final_price: f64 = sqlx::query_scalar(
+        let final_price: f64 = pool.query(
             "SELECT final_price FROM catalog_product_index_price WHERE entity_id = ? AND customer_group_id = 0 AND website_id = 1",
         )
         .bind(entity_id)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(final_price, 10.0);

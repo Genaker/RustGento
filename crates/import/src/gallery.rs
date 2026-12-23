@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{ProductMediaGallery, ProductMediaGalleryValueToEntity};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::{HashMap, HashSet};
 
 pub const GALLERY_COLUMNS: [&str; 4] = ["image", "small_image", "thumbnail", "media_gallery"];
@@ -61,35 +61,33 @@ pub fn collect_gallery(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> Vec
 
 /// Writes buffered gallery rows to the pool table, then links each one to
 /// its owning product via
-/// `catalog_product_entity_media_gallery_value_to_entity` -- computing
-/// each chunk's contiguous `value_id`s from `LAST_INSERT_ID()`, the same
-/// trick `insert_new_products` uses for `catalog_product_entity`.
-pub async fn flush_gallery(pool: &MySqlPool, rows: &[GalleryRow], batch_size: usize) -> Result<(), sqlx::Error> {
+/// `catalog_product_entity_media_gallery_value_to_entity`, by the new
+/// `value_id`s of each chunk.
+pub async fn flush_gallery(pool: impl Into<Db>, rows: &[GalleryRow], batch_size: usize) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
     let mut tx = pool.begin().await?;
     let mut links = Vec::with_capacity(rows.len());
 
     for chunk in rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> =
-            QueryBuilder::new("INSERT INTO catalog_product_entity_media_gallery (attribute_id, value, media_type, disabled) ");
-        qb.push_values(chunk, |mut b, row: &GalleryRow| {
-            b.push_bind(row.pool_row.attribute_id).push_bind(row.pool_row.value.clone()).push_bind(&row.pool_row.media_type).push_bind(row.pool_row.disabled);
+        let mut query = tx.query("INSERT INTO catalog_product_entity_media_gallery (attribute_id, value, media_type, disabled) ");
+        query.push_values(chunk, |values, row| {
+            values.push_bind(row.pool_row.attribute_id).push_bind(&row.pool_row.value).push_bind(&row.pool_row.media_type).push_bind(row.pool_row.disabled);
         });
-        let result = qb.build().execute(&mut *tx).await?;
-        let first_id = result.last_insert_id();
-        for (i, row) in chunk.iter().enumerate() {
-            links.push(ProductMediaGalleryValueToEntity { entity_id: row.entity_id, value_id: first_id + i as u64 });
+        let ids = query.insert_ids("value_id", chunk.len()).await?;
+        for (row, value_id) in chunk.iter().zip(ids) {
+            links.push(ProductMediaGalleryValueToEntity { entity_id: row.entity_id, value_id });
         }
     }
 
     for chunk in links.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new("INSERT INTO catalog_product_entity_media_gallery_value_to_entity (entity_id, value_id) ");
-        qb.push_values(chunk, |mut b, l: &ProductMediaGalleryValueToEntity| {
-            b.push_bind(l.entity_id).push_bind(l.value_id);
+        let mut query = tx.query("INSERT INTO catalog_product_entity_media_gallery_value_to_entity (entity_id, value_id) ");
+        query.push_values(chunk, |values, l| {
+            values.push_bind(l.entity_id).push_bind(l.value_id);
         });
-        qb.build().execute(&mut *tx).await?;
+        query.execute().await?;
     }
 
     tx.commit().await
@@ -138,11 +136,11 @@ mod tests {
     async fn flush_links_each_image_to_its_product() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute(&pool).await.unwrap();
-        let a = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-A')")
-            .execute(&pool).await.unwrap().last_insert_id();
-        let b = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-B')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute().await.unwrap();
+        let a = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-A')")
+            .insert_id("entity_id").await.unwrap();
+        let b = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-B')")
+            .insert_id("entity_id").await.unwrap();
 
         let rows = vec![
             GalleryRow { entity_id: a, pool_row: ProductMediaGallery { value_id: 0, attribute_id: 87, value: Some("/m/y/a1.jpg".into()), media_type: "image".into(), disabled: 0 } },
@@ -151,36 +149,36 @@ mod tests {
         ];
         flush_gallery(&pool, &rows, 500).await.unwrap();
 
-        let a_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id = ?")
-            .bind(a).fetch_one(&pool).await.unwrap();
-        let b_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id = ?")
-            .bind(b).fetch_one(&pool).await.unwrap();
+        let a_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id = ?")
+            .bind(a).fetch_scalar().await.unwrap();
+        let b_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id = ?")
+            .bind(b).fetch_scalar().await.unwrap();
         assert_eq!(a_count, 2);
         assert_eq!(b_count, 1);
 
         // Every link must point at a value_id that actually exists in the pool.
-        let orphaned: i64 = sqlx::query_scalar(
+        let orphaned: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity vte \
              LEFT JOIN catalog_product_entity_media_gallery g ON g.value_id = vte.value_id \
              WHERE vte.entity_id IN (?, ?) AND g.value_id IS NULL",
         )
         .bind(a)
         .bind(b)
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(orphaned, 0);
 
-        sqlx::query(
-            "DELETE g, vte FROM catalog_product_entity_media_gallery g \
-             JOIN catalog_product_entity_media_gallery_value_to_entity vte ON vte.value_id = g.value_id \
-             WHERE vte.entity_id IN (?, ?)",
+        pool.query(
+            "DELETE FROM catalog_product_entity_media_gallery \
+             WHERE value_id IN (SELECT value_id FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id IN (?, ?))",
         )
         .bind(a)
         .bind(b)
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id IN (?, ?)").bind(a).bind(b).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute().await.unwrap();
     }
 }

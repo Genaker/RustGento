@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{is_valid_bundle_option_type, ProductBundleSelection};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 
 pub const BUNDLE_OPTIONS_COLUMN: &str = "bundle_options";
@@ -198,40 +198,26 @@ fn parse_bundle_selection(sku: &str, option_title: &str, entry: &str, sku_to_id:
 /// Replaces each affected bundle product's full option/selection tree --
 /// the same full-replace-on-reimport approach as custom options and
 /// downloadable links.
-pub async fn flush_bundle_options(pool: &MySqlPool, products: &[ParentBundleOptions], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_bundle_options(pool: impl Into<Db>, products: &[ParentBundleOptions], batch_size: usize) -> Result<(), sqlx::Error> {
     if products.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
     let mut tx = pool.begin().await?;
 
     let parent_ids: Vec<u64> = products.iter().map(|p| p.product_id).collect();
-    let placeholders = vec!["?"; parent_ids.len()].join(",");
 
-    let existing_option_ids: Vec<u64> = {
-        let sql = format!("SELECT option_id FROM catalog_product_bundle_option WHERE parent_id IN ({placeholders})");
-        let mut q = sqlx::query_scalar(&sql);
-        for id in &parent_ids {
-            q = q.bind(*id as u32);
-        }
-        q.fetch_all(&mut *tx).await?
-    };
+    let mut query = tx.query("SELECT option_id FROM catalog_product_bundle_option WHERE parent_id IN ");
+    query.push_list(parent_ids.iter().copied());
+    let existing_option_ids: Vec<u64> = query.fetch_scalars().await?;
     if !existing_option_ids.is_empty() {
-        let ph = vec!["?"; existing_option_ids.len()].join(",");
-        let sql = format!("DELETE FROM catalog_product_bundle_selection WHERE option_id IN ({ph})");
-        let mut q = sqlx::query(&sql);
-        for id in &existing_option_ids {
-            q = q.bind(*id as u32);
-        }
-        q.execute(&mut *tx).await?;
+        let mut query = tx.query("DELETE FROM catalog_product_bundle_selection WHERE option_id IN ");
+        query.push_list(existing_option_ids);
+        query.execute().await?;
     }
-    {
-        let sql = format!("DELETE FROM catalog_product_bundle_option WHERE parent_id IN ({placeholders})");
-        let mut q = sqlx::query(&sql);
-        for id in &parent_ids {
-            q = q.bind(*id as u32);
-        }
-        q.execute(&mut *tx).await?;
-    }
+    let mut query = tx.query("DELETE FROM catalog_product_bundle_option WHERE parent_id IN ");
+    query.push_list(parent_ids);
+    query.execute().await?;
 
     // Flatten every option across every product into one list, same
     // batched-insert-then-backfilled-ID approach as flush_custom_options:
@@ -243,13 +229,11 @@ pub async fn flush_bundle_options(pool: &MySqlPool, products: &[ParentBundleOpti
 
     let mut option_ids = Vec::with_capacity(flat.len());
     for chunk in flat.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new("INSERT INTO catalog_product_bundle_option (parent_id, required, position, type, title) ");
-        qb.push_values(chunk, |mut b, (parent_id, position, opt): &(u64, i64, &BundleOption)| {
-            b.push_bind(*parent_id as u32).push_bind(opt.required).push_bind(*position).push_bind(&opt.option_type).push_bind(&opt.title);
+        let mut query = tx.query("INSERT INTO catalog_product_bundle_option (parent_id, required, position, type, title) ");
+        query.push_values(chunk, |values, (parent_id, position, opt)| {
+            values.push_bind(*parent_id as u32).push_bind(opt.required).push_bind(*position).push_bind(&opt.option_type).push_bind(&opt.title);
         });
-        let result = qb.build().execute(&mut *tx).await?;
-        let first_id = result.last_insert_id();
-        option_ids.extend((0..chunk.len() as u64).map(|i| first_id + i));
+        option_ids.extend(query.insert_ids("option_id", chunk.len()).await?);
     }
 
     let mut selection_rows = Vec::new();
@@ -271,12 +255,13 @@ pub async fn flush_bundle_options(pool: &MySqlPool, products: &[ParentBundleOpti
         }
     }
     for chunk in selection_rows.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new(
+        let mut query = tx.query(
             "INSERT INTO catalog_product_bundle_selection \
              (option_id, parent_product_id, product_id, position, is_default, selection_qty, selection_price_value, selection_price_type, selection_can_change_qty) ",
         );
-        qb.push_values(chunk, |mut b, s: &ProductBundleSelection| {
-            b.push_bind(s.option_id)
+        query.push_values(chunk, |values, s| {
+            values
+                .push_bind(s.option_id)
                 .push_bind(s.parent_product_id)
                 .push_bind(s.product_id)
                 .push_bind(s.position)
@@ -286,7 +271,7 @@ pub async fn flush_bundle_options(pool: &MySqlPool, products: &[ParentBundleOpti
                 .push_bind(&s.selection_price_type)
                 .push_bind(s.selection_can_change_qty);
         });
-        qb.build().execute(&mut *tx).await?;
+        query.execute().await?;
     }
 
     tx.commit().await
@@ -383,11 +368,11 @@ mod tests {
     async fn flush_replaces_fully_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute(&pool).await.unwrap();
-        let component = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-BUNDLE-COMPONENT')")
-            .execute(&pool).await.unwrap().last_insert_id();
-        let bundle_id = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'bundle', 'RUST-BUNDLE-1')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute().await.unwrap();
+        let component = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-BUNDLE-COMPONENT')")
+            .insert_id("entity_id").await.unwrap();
+        let bundle_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'bundle', 'RUST-BUNDLE-1')")
+            .insert_id("entity_id").await.unwrap();
 
         let first = vec![ParentBundleOptions {
             product_id: bundle_id,
@@ -407,27 +392,27 @@ mod tests {
         }];
         flush_bundle_options(&pool, &second, 500).await.unwrap();
 
-        let option_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_one(&pool).await.unwrap();
+        let option_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(option_count, 1, "full replace, not accumulation");
-        let title: String = sqlx::query_scalar("SELECT title FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_one(&pool).await.unwrap();
+        let title: String = pool.query("SELECT title FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(title, "NewChoice");
-        let orphaned: i64 = sqlx::query_scalar(
+        let orphaned: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_bundle_selection WHERE option_id NOT IN (SELECT option_id FROM catalog_product_bundle_option)",
         )
-        .fetch_one(&pool)
+        .fetch_scalar()
         .await
         .unwrap();
         assert_eq!(orphaned, 0, "old option's selections must be cleaned up");
 
-        sqlx::query(
-            "DELETE s FROM catalog_product_bundle_selection s \
-             JOIN catalog_product_bundle_option o ON o.option_id = s.option_id WHERE o.parent_id = ?",
+        pool.query(
+            "DELETE FROM catalog_product_bundle_selection \
+             WHERE option_id IN (SELECT option_id FROM catalog_product_bundle_option WHERE parent_id = ?)",
         )
         .bind(bundle_id as u32)
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
-        sqlx::query("DELETE FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute().await.unwrap();
     }
 }

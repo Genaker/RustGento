@@ -1,6 +1,6 @@
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{DownloadableLink, DownloadableSample};
-use sqlx::MySqlPool;
 use std::collections::HashMap;
 
 pub const DOWNLOADABLE_LINK_COLUMN: &str = "downloadable_links";
@@ -117,7 +117,7 @@ fn parse_sample(sku: &str, product_id: u64, entry: &str) -> Result<DownloadableS
 /// full-replace-on-reimport approach as custom options, so reimporting the
 /// same CSV doesn't accumulate duplicates.
 pub async fn flush_downloadable(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     links: &[DownloadableLink],
     samples: &[DownloadableSample],
     touched: &[u64],
@@ -126,41 +126,28 @@ pub async fn flush_downloadable(
     if touched.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
     let mut tx = pool.begin().await?;
 
-    let placeholders = vec!["?"; touched.len()].join(",");
-    {
-        let sql = format!("DELETE FROM downloadable_link WHERE product_id IN ({placeholders})");
-        let mut q = sqlx::query(&sql);
-        for id in touched {
-            q = q.bind(*id as u32);
-        }
-        q.execute(&mut *tx).await?;
-    }
-    {
-        let sql = format!("DELETE FROM downloadable_sample WHERE product_id IN ({placeholders})");
-        let mut q = sqlx::query(&sql);
-        for id in touched {
-            q = q.bind(*id as u32);
-        }
-        q.execute(&mut *tx).await?;
+    for sql in ["DELETE FROM downloadable_link WHERE product_id IN ", "DELETE FROM downloadable_sample WHERE product_id IN "] {
+        let mut query = tx.query(sql);
+        query.push_list(touched.iter().copied());
+        query.execute().await?;
     }
 
     for chunk in links.chunks(batch_size.max(1)) {
-        let mut qb: sqlx::QueryBuilder<sqlx::MySql> =
-            sqlx::QueryBuilder::new("INSERT INTO downloadable_link (product_id, title, price, number_of_downloads, link_url) ");
-        qb.push_values(chunk, |mut b, l: &DownloadableLink| {
-            b.push_bind(l.product_id).push_bind(&l.title).push_bind(l.price).push_bind(l.number_of_downloads).push_bind(&l.link_url);
+        let mut query = tx.query("INSERT INTO downloadable_link (product_id, title, price, number_of_downloads, link_url) ");
+        query.push_values(chunk, |values, l| {
+            values.push_bind(l.product_id).push_bind(&l.title).push_bind(l.price).push_bind(l.number_of_downloads).push_bind(&l.link_url);
         });
-        qb.build().execute(&mut *tx).await?;
+        query.execute().await?;
     }
     for chunk in samples.chunks(batch_size.max(1)) {
-        let mut qb: sqlx::QueryBuilder<sqlx::MySql> =
-            sqlx::QueryBuilder::new("INSERT INTO downloadable_sample (product_id, title, sample_url) ");
-        qb.push_values(chunk, |mut b, s: &DownloadableSample| {
-            b.push_bind(s.product_id).push_bind(&s.title).push_bind(&s.sample_url);
+        let mut query = tx.query("INSERT INTO downloadable_sample (product_id, title, sample_url) ");
+        query.push_values(chunk, |values, s| {
+            values.push_bind(s.product_id).push_bind(&s.title).push_bind(&s.sample_url);
         });
-        qb.build().execute(&mut *tx).await?;
+        query.execute().await?;
     }
 
     tx.commit().await
@@ -223,9 +210,9 @@ mod tests {
     async fn flush_replaces_fully_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute(&pool).await.unwrap();
-        let product_id = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'downloadable', 'RUST-DL-TEST-1')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute().await.unwrap();
+        let product_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'downloadable', 'RUST-DL-TEST-1')")
+            .insert_id("entity_id").await.unwrap();
 
         let links1 = vec![DownloadableLink { link_id: 0, product_id: product_id as u32, title: "Old".into(), price: 5.0, number_of_downloads: 0, link_url: None, sort_order: 0 }];
         flush_downloadable(&pool, &links1, &[], &[product_id], 500).await.unwrap();
@@ -233,12 +220,12 @@ mod tests {
         let links2 = vec![DownloadableLink { link_id: 0, product_id: product_id as u32, title: "New".into(), price: 5.0, number_of_downloads: 0, link_url: None, sort_order: 0 }];
         flush_downloadable(&pool, &links2, &[], &[product_id], 500).await.unwrap();
 
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_one(&pool).await.unwrap();
+        let count: i64 = pool.query("SELECT COUNT(*) FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(count, 1, "full replace, not accumulation");
-        let title: String = sqlx::query_scalar("SELECT title FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_one(&pool).await.unwrap();
+        let title: String = pool.query("SELECT title FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_scalar().await.unwrap();
         assert_eq!(title, "New");
 
-        sqlx::query("DELETE FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute().await.unwrap();
     }
 }

@@ -1,7 +1,7 @@
 use crate::attributes::AttributesByCode;
 use crate::csv_parse::ParsedCsv;
+use database::Db;
 use entity::{ProductSuperAttribute, ProductSuperLink};
-use sqlx::{MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 
 pub const CONFIGURABLE_ATTRIBUTES_COLUMN: &str = "configurable_attributes";
@@ -99,29 +99,34 @@ pub fn collect_configurable(
 }
 
 /// Upserts buffered super-attribute/super-link rows. Links upsert on
-/// product_id alone (a child belongs to at most one configurable parent,
-/// matching real Magento); attributes upsert on (product_id, attribute_id).
-pub async fn flush_configurable(pool: &MySqlPool, attributes: &[ProductSuperAttribute], links: &[ProductSuperLink], batch_size: usize) -> Result<(), sqlx::Error> {
+/// whatever unique key the table has: in this project's seeded MySQL schema
+/// product_id alone (a new parent replaces the old one), in Magento's own
+/// (product_id, parent_id), which is also the one Postgres is told to use.
+/// Attributes upsert on (product_id, attribute_id).
+pub async fn flush_configurable(pool: impl Into<Db>, attributes: &[ProductSuperAttribute], links: &[ProductSuperLink], batch_size: usize) -> Result<(), sqlx::Error> {
     if attributes.is_empty() && links.is_empty() {
         return Ok(());
     }
+    let pool = pool.into();
+    let attributes = pool.upsert_rows(attributes, |a| (a.product_id, a.attribute_id));
+    let links = pool.upsert_rows(links, |l| (l.product_id, l.parent_id));
     let mut tx = pool.begin().await?;
 
     for chunk in attributes.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new("INSERT INTO catalog_product_super_attribute (product_id, attribute_id, position) ");
-        qb.push_values(chunk, |mut b, a: &ProductSuperAttribute| {
-            b.push_bind(a.product_id).push_bind(a.attribute_id).push_bind(a.position);
+        let mut query = tx.query("INSERT INTO catalog_product_super_attribute (product_id, attribute_id, position) ");
+        query.push_values(chunk, |values, a| {
+            values.push_bind(a.product_id).push_bind(a.attribute_id).push_bind(a.position);
         });
-        qb.push(" ON DUPLICATE KEY UPDATE position = VALUES(position)");
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["product_id", "attribute_id"], &["position"]);
+        query.execute().await?;
     }
     for chunk in links.chunks(batch_size.max(1)) {
-        let mut qb: QueryBuilder<MySql> = QueryBuilder::new("INSERT INTO catalog_product_super_link (product_id, parent_id) ");
-        qb.push_values(chunk, |mut b, l: &ProductSuperLink| {
-            b.push_bind(l.product_id).push_bind(l.parent_id);
+        let mut query = tx.query("INSERT INTO catalog_product_super_link (product_id, parent_id) ");
+        query.push_values(chunk, |values, l| {
+            values.push_bind(l.product_id).push_bind(l.parent_id);
         });
-        qb.push(" ON DUPLICATE KEY UPDATE parent_id = VALUES(parent_id)");
-        qb.build().execute(&mut *tx).await?;
+        query.on_conflict_update(&["product_id", "parent_id"], &["parent_id"]);
+        query.execute().await?;
     }
 
     tx.commit().await
@@ -215,14 +220,17 @@ mod tests {
     #[tokio::test]
     async fn flush_reassigns_child_to_new_parent_on_reimport() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
+        if pool.driver() == database::Driver::Postgres {
+            return; // the key is (product_id, parent_id) there, as in Magento: a child may have several parents
+        }
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-CONF-CHILD', 'RUST-CONF-A', 'RUST-CONF-B')").execute(&pool).await.unwrap();
-        let child = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-CONF-CHILD')")
-            .execute(&pool).await.unwrap().last_insert_id();
-        let config_a = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'configurable', 'RUST-CONF-A')")
-            .execute(&pool).await.unwrap().last_insert_id();
-        let config_b = sqlx::query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'configurable', 'RUST-CONF-B')")
-            .execute(&pool).await.unwrap().last_insert_id();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-CONF-CHILD', 'RUST-CONF-A', 'RUST-CONF-B')").execute().await.unwrap();
+        let child = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-CONF-CHILD')")
+            .insert_id("entity_id").await.unwrap();
+        let config_a = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'configurable', 'RUST-CONF-A')")
+            .insert_id("entity_id").await.unwrap();
+        let config_b = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'configurable', 'RUST-CONF-B')")
+            .insert_id("entity_id").await.unwrap();
 
         let link_to_a = vec![ProductSuperLink { link_id: 0, product_id: child as u32, parent_id: config_a as u32 }];
         flush_configurable(&pool, &[], &link_to_a, 500).await.unwrap();
@@ -230,12 +238,12 @@ mod tests {
         let link_to_b = vec![ProductSuperLink { link_id: 0, product_id: child as u32, parent_id: config_b as u32 }];
         flush_configurable(&pool, &[], &link_to_b, 500).await.unwrap();
 
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).fetch_one(&pool).await.unwrap();
+        let count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).fetch_scalar().await.unwrap();
         assert_eq!(count, 1, "upsert on product_id, not a second row");
-        let parent_id: u32 = sqlx::query_scalar("SELECT parent_id FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).fetch_one(&pool).await.unwrap();
+        let parent_id: u32 = pool.query("SELECT parent_id FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).fetch_scalar().await.unwrap();
         assert_eq!(parent_id, config_b as u32, "reassigned to the new parent");
 
-        sqlx::query("DELETE FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).execute(&pool).await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-CONF-CHILD', 'RUST-CONF-A', 'RUST-CONF-B')").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_super_link WHERE product_id = ?").bind(child as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-CONF-CHILD', 'RUST-CONF-A', 'RUST-CONF-B')").execute().await.unwrap();
     }
 }
