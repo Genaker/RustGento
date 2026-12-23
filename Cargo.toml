@@ -70,3 +70,8 @@ api-realtime = { path = "crates/api-realtime" }
 web = { path = "crates/web" }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
+
+[dev-dependencies]
+base64 = "0.22"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
