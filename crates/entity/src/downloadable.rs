@@ -1,3 +1,4 @@
+use database::{Int, Real};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -8,13 +9,18 @@ use sqlx::FromRow;
 /// belongs to, not a link to another catalog product.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct DownloadableLink {
+    #[sqlx(try_from = "Int")]
     pub link_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
     pub title: String,
+    #[sqlx(try_from = "Real")]
     pub price: f64,
     /// 0 means unlimited, matching Magento's own convention.
+    #[sqlx(try_from = "Int")]
     pub number_of_downloads: i64,
     pub link_url: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub sort_order: i64,
 }
 
@@ -23,10 +29,13 @@ pub struct DownloadableLink {
 /// the paid content itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct DownloadableSample {
+    #[sqlx(try_from = "Int")]
     pub sample_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
     pub title: String,
     pub sample_url: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub sort_order: i64,
 }
 

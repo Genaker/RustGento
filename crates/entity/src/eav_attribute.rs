@@ -1,10 +1,13 @@
+use database::Int;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 /// Mirrors Go's `model/entity.EavAttribute` (table `eav_attribute`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct EavAttribute {
+    #[sqlx(try_from = "Int")]
     pub attribute_id: u16,
+    #[sqlx(try_from = "Int")]
     pub entity_type_id: u16,
     pub attribute_code: String,
     pub attribute_model: Option<String>,
@@ -16,9 +19,12 @@ pub struct EavAttribute {
     pub frontend_label: Option<String>,
     pub frontend_class: Option<String>,
     pub source_model: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub is_required: u16,
+    #[sqlx(try_from = "Int")]
     pub is_user_defined: u16,
     pub default_value: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub is_unique: u16,
     pub note: Option<String>,
 }

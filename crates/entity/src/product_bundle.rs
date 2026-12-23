@@ -1,3 +1,4 @@
+use database::{Int, Real};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use std::collections::HashSet;
@@ -22,9 +23,13 @@ fn valid_bundle_option_types() -> HashSet<&'static str> {
 /// simplifies that to a plain column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductBundleOption {
+    #[sqlx(try_from = "Int")]
     pub option_id: u64,
+    #[sqlx(try_from = "Int")]
     pub parent_id: u32,
+    #[sqlx(try_from = "Int")]
     pub required: u16,
+    #[sqlx(try_from = "Int")]
     pub position: i64,
     #[sqlx(rename = "type")]
     pub option_type: String,
@@ -36,15 +41,24 @@ pub struct ProductBundleOption {
 /// the bundle product; `product_id` is the selectable component product.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductBundleSelection {
+    #[sqlx(try_from = "Int")]
     pub selection_id: u64,
+    #[sqlx(try_from = "Int")]
     pub option_id: u32,
+    #[sqlx(try_from = "Int")]
     pub parent_product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub position: i64,
+    #[sqlx(try_from = "Int")]
     pub is_default: u16,
+    #[sqlx(try_from = "Real")]
     pub selection_qty: f64,
+    #[sqlx(try_from = "Real")]
     pub selection_price_value: f64,
     pub selection_price_type: String,
+    #[sqlx(try_from = "Int")]
     pub selection_can_change_qty: u16,
 }
 

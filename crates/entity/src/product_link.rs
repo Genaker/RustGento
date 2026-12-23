@@ -1,3 +1,4 @@
+use database::Int;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -12,14 +13,19 @@ pub const LINK_TYPE_CROSSSELL: u16 = 5;
 /// `(product_id, linked_product_id, link_type_id)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductLink {
+    #[sqlx(try_from = "Int")]
     pub link_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub linked_product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub link_type_id: u16,
     /// Orders grouped/related/up-sell/cross-sell links for display. Real
     /// Magento stores this in a separate EAV-style
     /// `catalog_product_link_attribute_int` table keyed by `link_type_id`;
     /// this project simplifies that to a plain column.
+    #[sqlx(try_from = "Int")]
     pub position: u32,
 }
 

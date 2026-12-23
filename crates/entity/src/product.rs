@@ -1,4 +1,5 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
+use database::{Int, Real, Timestamp};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -6,43 +7,52 @@ use sqlx::FromRow;
 /// CE schema only -- no `row_id` (Enterprise Edition) column; EE support is
 /// out of scope for this project (see the top-level README).
 ///
-/// Field types below match the ACTUAL live schema (`DESCRIBE
-/// catalog_product_entity`), which can be wider or differently-signed than
-/// a quick read of a typical ORM's model definitions would suggest (e.g.
-/// `entity_id` is `bigint unsigned`, and `has_options` is a signed
-/// `smallint` rather than unsigned). Getting this wrong doesn't surface
-/// until you actually decode a row with `sqlx::query_as` -- binding into an
-/// INSERT tolerates width mismatches, but strict decode does not.
+/// The width and sign of the columns differ between MySQL and Postgres (which
+/// has no unsigned integers), and sqlx decodes strictly. So every numeric and
+/// time column in this crate is read with `#[sqlx(try_from = ...)]` through
+/// `database::{Int, Real, Timestamp}`, which take any width; the field types
+/// are what the JSON shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct Product {
+    #[sqlx(try_from = "Int")]
     pub entity_id: u64,
+    #[sqlx(try_from = "Int")]
     pub attribute_set_id: u16,
     pub type_id: String,
     pub sku: String,
+    #[sqlx(try_from = "Int")]
     pub has_options: i16,
+    #[sqlx(try_from = "Int")]
     pub required_options: u16,
+    #[sqlx(try_from = "Timestamp")]
     pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "Timestamp")]
     pub updated_at: DateTime<Utc>,
 }
 
 macro_rules! eav_value_table {
-    ($name:ident, $value_ty:ty) => {
+    ($name:ident, $value_ty:ty, $column:literal) => {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
         pub struct $name {
+            #[sqlx(try_from = "Int")]
             pub value_id: u64,
+            #[sqlx(try_from = "Int")]
             pub attribute_id: u16,
+            #[sqlx(try_from = "Int")]
             pub store_id: u16,
+            #[sqlx(try_from = "Int")]
             pub entity_id: u64,
+            #[sqlx(try_from = $column)]
             pub value: Option<$value_ty>,
         }
     };
 }
 
-eav_value_table!(ProductVarchar, String);
-eav_value_table!(ProductInt, i64);
-eav_value_table!(ProductDecimal, f64);
-eav_value_table!(ProductText, String);
-eav_value_table!(ProductDatetime, NaiveDateTime);
+eav_value_table!(ProductVarchar, String, "Option<String>");
+eav_value_table!(ProductInt, i64, "Int");
+eav_value_table!(ProductDecimal, f64, "Real");
+eav_value_table!(ProductText, String, "Option<String>");
+eav_value_table!(ProductDatetime, NaiveDateTime, "Option<NaiveDateTime>");
 
 /// Maps to the `cataloginventory_stock_item` table. Only the
 /// subset of columns this port actually reads/writes is modeled; sqlx's
@@ -50,31 +60,52 @@ eav_value_table!(ProductDatetime, NaiveDateTime);
 /// declared here, so `SELECT *` against the wider real table is fine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct StockItem {
+    #[sqlx(try_from = "Int")]
     pub item_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u64,
+    #[sqlx(try_from = "Int")]
     pub stock_id: u16,
+    #[sqlx(try_from = "Real")]
     pub qty: Option<f64>,
+    #[sqlx(try_from = "Real")]
     pub min_qty: f64,
+    #[sqlx(try_from = "Int")]
     pub is_qty_decimal: u16,
+    #[sqlx(try_from = "Int")]
     pub backorders: u16,
+    #[sqlx(try_from = "Real")]
     pub min_sale_qty: f64,
+    #[sqlx(try_from = "Real")]
     pub max_sale_qty: f64,
+    #[sqlx(try_from = "Int")]
     pub is_in_stock: u16,
+    #[sqlx(try_from = "Int")]
     pub manage_stock: u16,
+    #[sqlx(try_from = "Int")]
     pub website_id: u16,
 }
 
 /// Maps to the `catalog_product_index_price` table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductIndexPrice {
+    #[sqlx(try_from = "Int")]
     pub entity_id: u64,
+    #[sqlx(try_from = "Int")]
     pub customer_group_id: u64,
+    #[sqlx(try_from = "Int")]
     pub website_id: u16,
+    #[sqlx(try_from = "Int")]
     pub tax_class_id: Option<u16>,
+    #[sqlx(try_from = "Real")]
     pub price: Option<f64>,
+    #[sqlx(try_from = "Real")]
     pub final_price: Option<f64>,
+    #[sqlx(try_from = "Real")]
     pub min_price: Option<f64>,
+    #[sqlx(try_from = "Real")]
     pub max_price: Option<f64>,
+    #[sqlx(try_from = "Real")]
     pub tier_price: Option<f64>,
 }
 

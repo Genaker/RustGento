@@ -1,3 +1,4 @@
+use database::{Int, Real};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use std::collections::HashSet;
@@ -47,16 +48,22 @@ fn valid_option_types() -> HashSet<&'static str> {
 /// that to plain columns here (store_id=0 / "all stores" only).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductOption {
+    #[sqlx(try_from = "Int")]
     pub option_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
     #[sqlx(rename = "type")]
     pub option_type: String,
     pub title: String,
+    #[sqlx(try_from = "Int")]
     pub is_require: u16,
+    #[sqlx(try_from = "Real")]
     pub price: f64,
     pub price_type: String,
     pub sku: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub max_characters: Option<i64>,
+    #[sqlx(try_from = "Int")]
     pub sort_order: i64,
 }
 
@@ -64,12 +71,16 @@ pub struct ProductOption {
 /// belonging to a select-type [`ProductOption`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductOptionTypeValue {
+    #[sqlx(try_from = "Int")]
     pub option_type_id: u64,
+    #[sqlx(try_from = "Int")]
     pub option_id: u32,
     pub title: String,
+    #[sqlx(try_from = "Real")]
     pub price: f64,
     pub price_type: String,
     pub sku: Option<String>,
+    #[sqlx(try_from = "Int")]
     pub sort_order: i64,
 }
 

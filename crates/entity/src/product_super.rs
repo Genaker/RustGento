@@ -1,3 +1,4 @@
+use database::Int;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -9,9 +10,13 @@ use sqlx::FromRow;
 /// the attribute's own `eav_attribute.frontend_label` instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductSuperAttribute {
+    #[sqlx(try_from = "Int")]
     pub product_super_attribute_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub attribute_id: u16,
+    #[sqlx(try_from = "Int")]
     pub position: i64,
 }
 
@@ -21,8 +26,11 @@ pub struct ProductSuperAttribute {
 /// most one configurable product.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductSuperLink {
+    #[sqlx(try_from = "Int")]
     pub link_id: u64,
+    #[sqlx(try_from = "Int")]
     pub product_id: u32,
+    #[sqlx(try_from = "Int")]
     pub parent_id: u32,
 }
 

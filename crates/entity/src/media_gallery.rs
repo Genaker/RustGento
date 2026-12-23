@@ -1,3 +1,4 @@
+use database::Int;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -9,10 +10,13 @@ use sqlx::FromRow;
 /// keeping `disabled` directly on this pool row instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductMediaGallery {
+    #[sqlx(try_from = "Int")]
     pub value_id: u64,
+    #[sqlx(try_from = "Int")]
     pub attribute_id: u16,
     pub value: Option<String>,
     pub media_type: String,
+    #[sqlx(try_from = "Int")]
     pub disabled: u16,
 }
 
@@ -20,7 +24,9 @@ pub struct ProductMediaGallery {
 /// composite primary key `(entity_id, value_id)`, no separate id column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct ProductMediaGalleryValueToEntity {
+    #[sqlx(try_from = "Int")]
     pub entity_id: u64,
+    #[sqlx(try_from = "Int")]
     pub value_id: u64,
 }
 

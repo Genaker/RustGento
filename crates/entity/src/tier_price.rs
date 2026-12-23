@@ -1,3 +1,4 @@
+use database::{Int, Real};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
@@ -11,14 +12,23 @@ use sqlx::FromRow;
 /// covers both.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct TierPrice {
+    #[sqlx(try_from = "Int")]
     pub value_id: u64,
+    #[sqlx(try_from = "Int")]
     pub entity_id: Option<u64>,
+    #[sqlx(try_from = "Int")]
     pub row_id: Option<u64>,
+    #[sqlx(try_from = "Int")]
     pub all_groups: u8,
+    #[sqlx(try_from = "Int")]
     pub customer_group_id: u16,
+    #[sqlx(try_from = "Real")]
     pub qty: f64,
+    #[sqlx(try_from = "Real")]
     pub value: f64,
+    #[sqlx(try_from = "Int")]
     pub website_id: u16,
+    #[sqlx(try_from = "Real")]
     pub percentage_value: Option<f64>,
 }
 
