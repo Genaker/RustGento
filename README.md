@@ -2,6 +2,8 @@
 
 # gogento-rust
 
+**Works with MySQL and [Postgres](#postgres--postgento).**
+
 A Rust-native Magento catalog API: a REST + GraphQL server backed by a
 flattened EAV (entity-attribute-value) read model, a high-throughput bulk
 CSV product importer, and an HMAC-gated realtime price/inventory API. Built
@@ -107,6 +109,28 @@ curl 'http://localhost:8080/api/realtime/stock?sku=<sku>'
 RustGento also reads and writes a Magento database on Postgres, as created by
 PostGento. MySQL stays the default.
 
+### Start Postgres
+
+Any Postgres 16 or newer will do. To start one in Docker:
+
+```bash
+docker run -d --name magento-postgres \
+  -e POSTGRES_USER=magento -e POSTGRES_PASSWORD=magento -e POSTGRES_DB=magento \
+  -p 127.0.0.1:5432:5432 -v magento-postgres:/var/lib/postgresql postgres:18-alpine
+
+docker exec magento-postgres pg_isready -U magento   # "accepting connections"
+```
+
+The database is empty now. Magento creates its tables there when you install it with
+[PostGento](https://github.com/Genaker/postgento), the module that runs Magento on Postgres. If you already have such
+a store, skip this step and use its address.
+
+To try the server without Magento, fill the empty database with the sample
+products of [GoGento](https://github.com/Genaker/GoGento#start-postgres)
+(`go run ./cmd/seed`).
+
+### Connect RustGento
+
 ```bash
 DB_DRIVER=postgres      # mysql is the default
 POSTGRES_HOST=localhost
@@ -121,6 +145,13 @@ mysql|postgres` option overrides it (the importer takes its settings from the
 environment only, not from `.env`). The SQL is written once: the `database`
 crate holds the pool of either database and everything they do differently
 (placeholders, upserts, new ids, column types).
+
+```bash
+API_USER=admin API_PASS=secret cargo run --release --bin gogento-server
+curl -u admin:secret 'http://localhost:8080/api/products/flat?limit=5'
+```
+
+### What was tested
 
 Tested on Postgres 18 and MySQL 8.4 with the same demo store (2,046 products,
 Community Edition):
