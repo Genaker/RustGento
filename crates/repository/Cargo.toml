@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+database.workspace = true
 entity.workspace = true
 sqlx.workspace = true
 serde.workspace = true
