@@ -201,7 +201,7 @@ mod tests {
     async fn full_crud_lifecycle_through_the_router() {
         let Some(state) = test_state().await else { return };
         let pool = state.pool.clone();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-API-REST-CRUD-TEST%'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-API-REST-CRUD-TEST%'").execute().await.unwrap();
 
         let app = router().with_state(state);
 

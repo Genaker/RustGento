@@ -4,10 +4,10 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use database::Db;
 use entity::{StockItem, DEFAULT_STOCK_ID};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::MySqlPool;
 use std::time::Instant;
 
 pub fn router() -> Router<AppState> {
@@ -44,12 +44,13 @@ pub struct StockImportResult {
 /// Resolves SKUs to entity IDs and upserts stock items, matching Go's
 /// `ImportStockJSON` -- the JSON-body twin of the CSV import path's stock
 /// collector, always CE-style (`entity_id`, not EE `row_id`).
-pub async fn import_stock_json(pool: &MySqlPool, items: Vec<StockItemInput>, batch_size: usize) -> Result<StockImportResult, sqlx::Error> {
+pub async fn import_stock_json(pool: impl Into<Db>, items: Vec<StockItemInput>, batch_size: usize) -> Result<StockImportResult, sqlx::Error> {
+    let pool = pool.into();
     let batch_size = if batch_size == 0 { 500 } else { batch_size };
     let mut result = StockImportResult::default();
 
     let skus: Vec<String> = items.iter().filter(|i| !i.sku.is_empty()).map(|i| i.sku.clone()).collect();
-    let sku_to_id = import::lookup_existing_skus(pool, &skus, batch_size).await?;
+    let sku_to_id = import::lookup_existing_skus(&pool, &skus, batch_size).await?;
 
     let mut rows = Vec::with_capacity(items.len());
     for item in items {
@@ -81,7 +82,7 @@ pub async fn import_stock_json(pool: &MySqlPool, items: Vec<StockItemInput>, bat
 
     result.imported = rows.len();
     if !rows.is_empty() {
-        import::flush_stock(pool, &rows, batch_size).await?;
+        import::flush_stock(&pool, &rows, batch_size).await?;
     }
     Ok(result)
 }
@@ -164,13 +165,9 @@ mod tests {
         assert_eq!(result.skipped, 0);
     }
 
-    async fn live_pool() -> Option<MySqlPool> {
+    async fn live_pool() -> Option<Db> {
         let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
-        sqlx::mysql::MySqlPoolOptions::new()
-            .acquire_timeout(std::time::Duration::from_secs(3))
-            .connect(&url)
-            .await
-            .ok()
+        Db::connect(&url, std::time::Duration::from_secs(3)).await.ok()
     }
 
     mod http {

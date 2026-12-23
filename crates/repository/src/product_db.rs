@@ -1,12 +1,12 @@
 use crate::attribute_cache::AttributeCodeMap;
 use crate::flat_cache::FlatCache;
 use crate::product_repo::{flatten_product, ProductEavRows};
+use database::{Db, Param, Record};
 use entity::{
     EavAttribute, Product, ProductDatetime, ProductDecimal, ProductIndexPrice, ProductInt,
     ProductText, ProductVarchar, StockItem, PRODUCT_ENTITY_TYPE_ID,
 };
 use serde_json::Value;
-use sqlx::MySqlPool;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -14,45 +14,47 @@ use std::hash::Hash;
 /// MySQL's bound-parameter ceiling, same role as Go's 1000-row batching.
 const BATCH_SIZE: usize = 500;
 
-pub async fn load_attribute_code_map(pool: &MySqlPool) -> Result<AttributeCodeMap, sqlx::Error> {
-    let attrs: Vec<EavAttribute> = sqlx::query_as("SELECT * FROM eav_attribute WHERE entity_type_id = ?")
-        .bind(PRODUCT_ENTITY_TYPE_ID)
-        .fetch_all(pool)
-        .await?;
+/// Store views come after the default value (`store_id` 0), so theirs wins.
+pub(crate) const EAV_ORDER: &str = "entity_id, attribute_id, store_id";
+
+pub async fn load_attribute_code_map(pool: impl Into<Db>) -> Result<AttributeCodeMap, sqlx::Error> {
+    let pool = pool.into();
+    let attrs: Vec<EavAttribute> = pool.query("SELECT * FROM eav_attribute WHERE entity_type_id = ?").bind(PRODUCT_ENTITY_TYPE_ID).fetch_all().await?;
     Ok(AttributeCodeMap::build(&attrs))
 }
 
-pub async fn find_all(pool: &MySqlPool, limit: usize) -> Result<Vec<Product>, sqlx::Error> {
+pub async fn find_all(pool: impl Into<Db>, limit: usize) -> Result<Vec<Product>, sqlx::Error> {
+    let pool = pool.into();
     if limit > 0 {
-        sqlx::query_as("SELECT * FROM catalog_product_entity ORDER BY entity_id LIMIT ?")
-            .bind(limit as i64)
-            .fetch_all(pool)
-            .await
+        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id LIMIT ?").bind(limit as i64).fetch_all().await
     } else {
-        sqlx::query_as("SELECT * FROM catalog_product_entity ORDER BY entity_id").fetch_all(pool).await
+        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id").fetch_all().await
     }
 }
 
-pub async fn find_by_id(pool: &MySqlPool, id: u64) -> Result<Option<Product>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM catalog_product_entity WHERE entity_id = ?").bind(id).fetch_optional(pool).await
+pub async fn find_by_id(pool: impl Into<Db>, id: u64) -> Result<Option<Product>, sqlx::Error> {
+    let pool = pool.into();
+    pool.query("SELECT * FROM catalog_product_entity WHERE entity_id = ?").bind(id).fetch_optional().await
 }
 
 /// Full-catalog search: matches SKU (a plain column) or the "name" EAV
 /// attribute (passed in as `name_attribute_id` -- the caller resolves it
 /// once rather than this function re-querying `eav_attribute` on every
 /// search) against a case-insensitive substring, ordered by entity_id.
-pub async fn search_ids(pool: &MySqlPool, name_attribute_id: u16, query: &str) -> Result<Vec<u64>, sqlx::Error> {
+pub async fn search_ids(pool: impl Into<Db>, name_attribute_id: u16, query: &str) -> Result<Vec<u64>, sqlx::Error> {
+    let pool = pool.into();
     let like = format!("%{query}%");
-    sqlx::query_scalar(
+    let op = pool.driver().like();
+    pool.query(format!(
         "SELECT DISTINCT p.entity_id FROM catalog_product_entity p \
          LEFT JOIN catalog_product_entity_varchar v ON v.entity_id = p.entity_id AND v.attribute_id = ? \
-         WHERE p.sku LIKE ? OR v.value LIKE ? \
-         ORDER BY p.entity_id",
-    )
+         WHERE p.sku {op} ? OR v.value {op} ? \
+         ORDER BY p.entity_id"
+    ))
     .bind(name_attribute_id)
     .bind(&like)
     .bind(&like)
-    .fetch_all(pool)
+    .fetch_scalars()
     .await
 }
 
@@ -65,8 +67,9 @@ pub struct ProductInput {
     pub required_options: u16,
 }
 
-pub async fn create(pool: &MySqlPool, input: &ProductInput) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
+pub async fn create(pool: impl Into<Db>, input: &ProductInput) -> Result<u64, sqlx::Error> {
+    let pool = pool.into();
+    pool.query(
         "INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku, has_options, required_options) \
          VALUES (?, ?, ?, ?, ?)",
     )
@@ -75,13 +78,13 @@ pub async fn create(pool: &MySqlPool, input: &ProductInput) -> Result<u64, sqlx:
     .bind(&input.sku)
     .bind(input.has_options)
     .bind(input.required_options)
-    .execute(pool)
-    .await?;
-    Ok(result.last_insert_id())
+    .insert_id("entity_id")
+    .await
 }
 
-pub async fn update(pool: &MySqlPool, id: u64, input: &ProductInput) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
+pub async fn update(pool: impl Into<Db>, id: u64, input: &ProductInput) -> Result<bool, sqlx::Error> {
+    let pool = pool.into();
+    let matched = pool.query(
         "UPDATE catalog_product_entity SET attribute_set_id = ?, type_id = ?, sku = ?, \
          has_options = ?, required_options = ? WHERE entity_id = ?",
     )
@@ -91,25 +94,27 @@ pub async fn update(pool: &MySqlPool, id: u64, input: &ProductInput) -> Result<b
     .bind(input.has_options)
     .bind(input.required_options)
     .bind(id)
-    .execute(pool)
+    .execute()
     .await?;
-    Ok(result.rows_affected() > 0)
+    Ok(matched > 0)
 }
 
-pub async fn delete(pool: &MySqlPool, id: u64) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query("DELETE FROM catalog_product_entity WHERE entity_id = ?").bind(id).execute(pool).await?;
-    Ok(result.rows_affected() > 0)
+pub async fn delete(pool: impl Into<Db>, id: u64) -> Result<bool, sqlx::Error> {
+    let pool = pool.into();
+    let deleted = pool.query("DELETE FROM catalog_product_entity WHERE entity_id = ?").bind(id).execute().await?;
+    Ok(deleted > 0)
 }
 
-/// Runs `{table_and_where} (?,?,...)` for `ids`, chunked, and groups the
-/// resulting rows by `key_of(row)`. Generic over the key type `K` because
-/// Magento's own schema isn't uniform here: most `entity_id`/`value_id`
-/// columns are `bigint unsigned` (`u64`), but e.g. `catalog_category_product.product_id`
-/// is `int unsigned` (`u32`) -- both need to key a batch group.
-pub(crate) async fn batch_by_ids<T, K, F>(pool: &MySqlPool, table_and_where: &str, ids: &[K], key_of: F) -> Result<HashMap<K, Vec<T>>, sqlx::Error>
+/// Runs `{table_and_where} (?,?,...) ORDER BY {order}` for `ids`, chunked,
+/// and groups the resulting rows by `key_of(row)`.
+///
+/// The order decides which value wins when an attribute has one per store,
+/// so it is always given: without it MySQL answers in the order of the index
+/// it picked and Postgres in the order the rows were last written.
+pub(crate) async fn batch_by_ids<T, K, F>(pool: &Db, table_and_where: &str, order: &str, ids: &[K], key_of: F) -> Result<HashMap<K, Vec<T>>, sqlx::Error>
 where
-    T: for<'r> sqlx::FromRow<'r, sqlx::mysql::MySqlRow> + Send + Unpin,
-    K: Eq + Hash + Copy + Send + Sync + for<'q> sqlx::Encode<'q, sqlx::MySql> + sqlx::Type<sqlx::MySql>,
+    T: Record,
+    K: Eq + Hash + Copy + Param,
     F: Fn(&T) -> K,
 {
     let mut grouped: HashMap<K, Vec<T>> = HashMap::new();
@@ -117,14 +122,9 @@ where
         return Ok(grouped);
     }
     for chunk in ids.chunks(BATCH_SIZE) {
-        let placeholders = vec!["?"; chunk.len()].join(",");
-        let sql = format!("{table_and_where} ({placeholders})");
-        let mut query = sqlx::query_as::<_, T>(&sql);
-        for id in chunk {
-            query = query.bind(*id);
-        }
-        let rows = query.fetch_all(pool).await?;
-        for row in rows {
+        let mut query = pool.query(format!("{table_and_where} "));
+        query.push_list(chunk.iter().copied()).push(" ORDER BY ").push(order);
+        for row in query.fetch_all::<T>().await? {
             grouped.entry(key_of(&row)).or_default().push(row);
         }
     }
@@ -136,22 +136,23 @@ where
 /// list fetch paths so a page of N products costs a fixed ~8 queries total,
 /// not 8*N (the naive per-product-N+1 shape).
 async fn batch_flatten(
-    pool: &MySqlPool,
+    pool: &Db,
     code_map: &AttributeCodeMap,
     products: &[Product],
 ) -> Result<HashMap<u64, Value>, sqlx::Error> {
     let ids: Vec<u64> = products.iter().map(|p| p.entity_id).collect();
 
-    let varchar = batch_by_ids::<ProductVarchar, _, _>(pool, "SELECT * FROM catalog_product_entity_varchar WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let int = batch_by_ids::<ProductInt, _, _>(pool, "SELECT * FROM catalog_product_entity_int WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let decimal = batch_by_ids::<ProductDecimal, _, _>(pool, "SELECT * FROM catalog_product_entity_decimal WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let text = batch_by_ids::<ProductText, _, _>(pool, "SELECT * FROM catalog_product_entity_text WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let datetime = batch_by_ids::<ProductDatetime, _, _>(pool, "SELECT * FROM catalog_product_entity_datetime WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let stock = batch_by_ids::<StockItem, _, _>(pool, "SELECT * FROM cataloginventory_stock_item WHERE product_id IN", &ids, |r| r.product_id).await?;
-    let prices = batch_by_ids::<ProductIndexPrice, _, _>(pool, "SELECT * FROM catalog_product_index_price WHERE entity_id IN", &ids, |r| r.entity_id).await?;
+    let varchar = batch_by_ids::<ProductVarchar, _, _>(pool, "SELECT * FROM catalog_product_entity_varchar WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let int = batch_by_ids::<ProductInt, _, _>(pool, "SELECT * FROM catalog_product_entity_int WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let decimal = batch_by_ids::<ProductDecimal, _, _>(pool, "SELECT * FROM catalog_product_entity_decimal WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let text = batch_by_ids::<ProductText, _, _>(pool, "SELECT * FROM catalog_product_entity_text WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let datetime = batch_by_ids::<ProductDatetime, _, _>(pool, "SELECT * FROM catalog_product_entity_datetime WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let stock = batch_by_ids::<StockItem, _, _>(pool, "SELECT * FROM cataloginventory_stock_item WHERE product_id IN", "product_id, stock_id", &ids, |r| r.product_id).await?;
+    let prices = batch_by_ids::<ProductIndexPrice, _, _>(pool, "SELECT * FROM catalog_product_index_price WHERE entity_id IN", "entity_id, customer_group_id, website_id", &ids, |r| r.entity_id).await?;
     let category_links = batch_by_ids::<entity::category::CategoryProduct, _, _>(
         pool,
         "SELECT * FROM catalog_category_product WHERE product_id IN",
+        "product_id, entity_id",
         &ids,
         |r| r.product_id as u64,
     )
@@ -180,18 +181,19 @@ async fn batch_flatten(
 /// Fetches and flattens a single product, read-through the cache keyed by
 /// `(store_id, entity_id)`. A miss is filled in on success.
 pub async fn fetch_flat_by_id(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     cache: &FlatCache,
     code_map: &AttributeCodeMap,
     store_id: u16,
     entity_id: u64,
     bypass_cache: bool,
 ) -> Result<Option<Value>, sqlx::Error> {
+    let pool = pool.into();
     if let Some(cached) = cache.get(bypass_cache, store_id, entity_id) {
         return Ok(Some(cached));
     }
-    let Some(product) = find_by_id(pool, entity_id).await? else { return Ok(None) };
-    let flattened = batch_flatten(pool, code_map, std::slice::from_ref(&product)).await?;
+    let Some(product) = find_by_id(&pool, entity_id).await? else { return Ok(None) };
+    let flattened = batch_flatten(&pool, code_map, std::slice::from_ref(&product)).await?;
     let Some(flat) = flattened.into_values().next() else { return Ok(None) };
     cache.put(bypass_cache, store_id, entity_id, flat.clone());
     Ok(Some(flat))
@@ -204,15 +206,16 @@ pub async fn fetch_flat_by_id(
 /// `limit` -- the caller passes `!config::product_flat_cache_enabled()`
 /// (`PRODUCT_FLAT_CACHE=off`), keeping this crate decoupled from `config`.
 pub async fn fetch_flat_list(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     cache: &FlatCache,
     code_map: &AttributeCodeMap,
     store_id: u16,
     limit: usize,
     force_bypass: bool,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    let pool = pool.into();
     let bypass_cache = force_bypass || limit > 0;
-    let products = find_all(pool, limit).await?;
+    let products = find_all(&pool, limit).await?;
     if products.is_empty() {
         return Ok(Vec::new());
     }
@@ -229,7 +232,7 @@ pub async fn fetch_flat_list(
     }
 
     if !missing.is_empty() {
-        let fetched = batch_flatten(pool, code_map, &missing).await?;
+        let fetched = batch_flatten(&pool, code_map, &missing).await?;
         for (id, flat) in fetched {
             cache.put(bypass_cache, store_id, id, flat.clone());
             results.insert(id, flat);
@@ -243,12 +246,13 @@ pub async fn fetch_flat_list(
 /// order and duplicates of `ids` (unknown IDs are simply absent from the
 /// result) -- matches the REST `/flat/:ids` and GraphQL `skus`-filter shape.
 pub async fn fetch_flat_by_ids(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     cache: &FlatCache,
     code_map: &AttributeCodeMap,
     store_id: u16,
     ids: &[u64],
 ) -> Result<Vec<Value>, sqlx::Error> {
+    let pool = pool.into();
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -264,12 +268,12 @@ pub async fn fetch_flat_by_ids(
     }
 
     if !missing_ids.is_empty() {
-        let products = batch_by_ids::<Product, _, _>(pool, "SELECT * FROM catalog_product_entity WHERE entity_id IN", &missing_ids, |p| p.entity_id)
+        let products = batch_by_ids::<Product, _, _>(&pool, "SELECT * FROM catalog_product_entity WHERE entity_id IN", "entity_id", &missing_ids, |p| p.entity_id)
             .await?
             .into_values()
             .flatten()
             .collect::<Vec<_>>();
-        let fetched = batch_flatten(pool, code_map, &products).await?;
+        let fetched = batch_flatten(&pool, code_map, &products).await?;
         for (id, flat) in fetched {
             cache.put(false, store_id, id, flat.clone());
             results.insert(id, flat);
@@ -287,7 +291,7 @@ mod tests {
     async fn crud_round_trip_against_live_db() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-CRUD-TEST'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-CRUD-TEST'").execute().await.unwrap();
 
         let input = ProductInput {
             attribute_set_id: 4,
@@ -315,7 +319,7 @@ mod tests {
     async fn search_ids_matches_sku_and_name() {
         let Some(pool) = crate::test_support::test_pool().await else { return };
 
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-SEARCH-TEST'").execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-SEARCH-TEST'").execute().await.unwrap();
         let id = create(
             &pool,
             &ProductInput { attribute_set_id: 4, type_id: "simple".into(), sku: "RUST-REPO-SEARCH-TEST".into(), has_options: 0, required_options: 0 },
@@ -323,11 +327,11 @@ mod tests {
         .await
         .unwrap();
 
-        let name_attr_id: u16 = sqlx::query_scalar("SELECT attribute_id FROM eav_attribute WHERE entity_type_id = 4 AND attribute_code = 'name'").fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO catalog_product_entity_varchar (attribute_id, store_id, entity_id, value) VALUES (?, 0, ?, 'Repository Search Widget')")
+        let name_attr_id: u16 = pool.query("SELECT attribute_id FROM eav_attribute WHERE entity_type_id = 4 AND attribute_code = 'name'").fetch_scalar().await.unwrap();
+        pool.query("INSERT INTO catalog_product_entity_varchar (attribute_id, store_id, entity_id, value) VALUES (?, 0, ?, 'Repository Search Widget')")
             .bind(name_attr_id)
             .bind(id)
-            .execute(&pool)
+            .execute()
             .await
             .unwrap();
 
@@ -340,7 +344,7 @@ mod tests {
         let no_match = search_ids(&pool, name_attr_id, "definitely-not-a-real-query-xyz").await.unwrap();
         assert!(!no_match.contains(&id));
 
-        sqlx::query("DELETE FROM catalog_product_entity_varchar WHERE entity_id = ?").bind(id).execute(&pool).await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity_varchar WHERE entity_id = ?").bind(id).execute().await.unwrap();
         delete(&pool, id).await.unwrap();
     }
 

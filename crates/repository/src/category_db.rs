@@ -1,9 +1,9 @@
 use crate::category_repo::{flatten_category, CategoryAttributeMeta, CategoryEavRows};
 use crate::flat_cache::FlatCache;
-use crate::product_db::batch_by_ids;
+use crate::product_db::{batch_by_ids, EAV_ORDER};
+use database::Db;
 use entity::{Category, CategoryInt, CategoryText, CategoryVarchar, EavAttribute};
 use serde_json::{Map, Value};
-use sqlx::MySqlPool;
 use std::collections::HashMap;
 
 /// `entity_type_id` for Magento's `catalog_category` EAV entity type.
@@ -14,16 +14,15 @@ const CATEGORY_ENTITY_TYPE_ID: u16 = 3;
 /// which embeds the raw `Category` struct fields alongside an `attributes` map.
 const STATIC_FIELDS: [&str; 4] = ["entity_id", "parent_id", "path", "level"];
 
-pub async fn load_attribute_meta(pool: &MySqlPool) -> Result<CategoryAttributeMeta, sqlx::Error> {
-    let attrs: Vec<EavAttribute> = sqlx::query_as("SELECT * FROM eav_attribute WHERE entity_type_id = ?")
-        .bind(CATEGORY_ENTITY_TYPE_ID)
-        .fetch_all(pool)
-        .await?;
+pub async fn load_attribute_meta(pool: impl Into<Db>) -> Result<CategoryAttributeMeta, sqlx::Error> {
+    let pool = pool.into();
+    let attrs: Vec<EavAttribute> = pool.query("SELECT * FROM eav_attribute WHERE entity_type_id = ?").bind(CATEGORY_ENTITY_TYPE_ID).fetch_all().await?;
     Ok(CategoryAttributeMeta::build(&attrs))
 }
 
-pub async fn find_all(pool: &MySqlPool) -> Result<Vec<Category>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM catalog_category_entity ORDER BY entity_id").fetch_all(pool).await
+pub async fn find_all(pool: impl Into<Db>) -> Result<Vec<Category>, sqlx::Error> {
+    let pool = pool.into();
+    pool.query("SELECT * FROM catalog_category_entity ORDER BY entity_id").fetch_all().await
 }
 
 /// Returns the product IDs assigned to a category via
@@ -31,22 +30,14 @@ pub async fn find_all(pool: &MySqlPool) -> Result<Vec<Category>, sqlx::Error> {
 /// listing order (the import pipeline doesn't populate a meaningful
 /// `position`, so sorting by it wouldn't be any more meaningful than
 /// insertion order).
-///
-/// Decodes as `u32` (matching the live schema's `product_id int unsigned`)
-/// then widens to `u64` to match every other entity_id type in this crate
-/// -- decoding straight into `u64` would panic at the width mismatch,
-/// binding tolerates it, strict decode does not (see `product.rs`'s entity
-/// doc comment for the general rule).
-pub async fn product_ids_in_category(pool: &MySqlPool, category_id: u64) -> Result<Vec<u64>, sqlx::Error> {
-    let ids: Vec<u32> = sqlx::query_scalar("SELECT product_id FROM catalog_category_product WHERE category_id = ? ORDER BY product_id")
-        .bind(category_id)
-        .fetch_all(pool)
-        .await?;
-    Ok(ids.into_iter().map(u64::from).collect())
+pub async fn product_ids_in_category(pool: impl Into<Db>, category_id: u64) -> Result<Vec<u64>, sqlx::Error> {
+    let pool = pool.into();
+    pool.query("SELECT product_id FROM catalog_category_product WHERE category_id = ? ORDER BY product_id").bind(category_id).fetch_scalars().await
 }
 
-pub async fn find_by_id(pool: &MySqlPool, id: u64) -> Result<Option<Category>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM catalog_category_entity WHERE entity_id = ?").bind(id).fetch_optional(pool).await
+pub async fn find_by_id(pool: impl Into<Db>, id: u64) -> Result<Option<Category>, sqlx::Error> {
+    let pool = pool.into();
+    pool.query("SELECT * FROM catalog_category_entity WHERE entity_id = ?").bind(id).fetch_optional().await
 }
 
 /// Splits a flattened category map into `(top-level fields, attributes map)`,
@@ -65,12 +56,12 @@ fn split_static_and_attributes(flat: Map<String, Value>) -> Value {
     Value::Object(top)
 }
 
-async fn batch_flatten(pool: &MySqlPool, meta: &CategoryAttributeMeta, categories: &[Category]) -> Result<HashMap<u64, Value>, sqlx::Error> {
+async fn batch_flatten(pool: &Db, meta: &CategoryAttributeMeta, categories: &[Category]) -> Result<HashMap<u64, Value>, sqlx::Error> {
     let ids: Vec<u64> = categories.iter().map(|c| c.entity_id).collect();
 
-    let int = batch_by_ids::<CategoryInt, _, _>(pool, "SELECT * FROM catalog_category_entity_int WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let varchar = batch_by_ids::<CategoryVarchar, _, _>(pool, "SELECT * FROM catalog_category_entity_varchar WHERE entity_id IN", &ids, |r| r.entity_id).await?;
-    let text = batch_by_ids::<CategoryText, _, _>(pool, "SELECT * FROM catalog_category_entity_text WHERE entity_id IN", &ids, |r| r.entity_id).await?;
+    let int = batch_by_ids::<CategoryInt, _, _>(pool, "SELECT * FROM catalog_category_entity_int WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let varchar = batch_by_ids::<CategoryVarchar, _, _>(pool, "SELECT * FROM catalog_category_entity_varchar WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
+    let text = batch_by_ids::<CategoryText, _, _>(pool, "SELECT * FROM catalog_category_entity_text WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
 
     let mut out = HashMap::with_capacity(categories.len());
     for cat in categories {
@@ -87,24 +78,26 @@ async fn batch_flatten(pool: &MySqlPool, meta: &CategoryAttributeMeta, categorie
 }
 
 pub async fn fetch_flat_by_id(
-    pool: &MySqlPool,
+    pool: impl Into<Db>,
     cache: &FlatCache,
     meta: &CategoryAttributeMeta,
     store_id: u16,
     entity_id: u64,
 ) -> Result<Option<Value>, sqlx::Error> {
+    let pool = pool.into();
     if let Some(cached) = cache.get(false, store_id, entity_id) {
         return Ok(Some(cached));
     }
-    let Some(category) = find_by_id(pool, entity_id).await? else { return Ok(None) };
-    let flattened = batch_flatten(pool, meta, std::slice::from_ref(&category)).await?;
+    let Some(category) = find_by_id(&pool, entity_id).await? else { return Ok(None) };
+    let flattened = batch_flatten(&pool, meta, std::slice::from_ref(&category)).await?;
     let Some(flat) = flattened.into_values().next() else { return Ok(None) };
     cache.put(false, store_id, entity_id, flat.clone());
     Ok(Some(flat))
 }
 
-pub async fn fetch_flat_list(pool: &MySqlPool, cache: &FlatCache, meta: &CategoryAttributeMeta, store_id: u16) -> Result<Vec<Value>, sqlx::Error> {
-    let categories = find_all(pool).await?;
+pub async fn fetch_flat_list(pool: impl Into<Db>, cache: &FlatCache, meta: &CategoryAttributeMeta, store_id: u16) -> Result<Vec<Value>, sqlx::Error> {
+    let pool = pool.into();
+    let categories = find_all(&pool).await?;
     if categories.is_empty() {
         return Ok(Vec::new());
     }
@@ -120,7 +113,7 @@ pub async fn fetch_flat_list(pool: &MySqlPool, cache: &FlatCache, meta: &Categor
         }
     }
     if !missing.is_empty() {
-        let fetched = batch_flatten(pool, meta, &missing).await?;
+        let fetched = batch_flatten(&pool, meta, &missing).await?;
         for (id, flat) in fetched {
             cache.put(false, store_id, id, flat.clone());
             results.insert(id, flat);
@@ -130,10 +123,11 @@ pub async fn fetch_flat_list(pool: &MySqlPool, cache: &FlatCache, meta: &Categor
     Ok(categories.iter().filter_map(|c| results.get(&c.entity_id).cloned()).collect())
 }
 
-pub async fn fetch_flat_by_ids(pool: &MySqlPool, cache: &FlatCache, meta: &CategoryAttributeMeta, store_id: u16, ids: &[u64]) -> Result<Vec<Value>, sqlx::Error> {
+pub async fn fetch_flat_by_ids(pool: impl Into<Db>, cache: &FlatCache, meta: &CategoryAttributeMeta, store_id: u16, ids: &[u64]) -> Result<Vec<Value>, sqlx::Error> {
+    let pool = pool.into();
     let mut out = Vec::with_capacity(ids.len());
     for &id in ids {
-        if let Some(flat) = fetch_flat_by_id(pool, cache, meta, store_id, id).await? {
+        if let Some(flat) = fetch_flat_by_id(&pool, cache, meta, store_id, id).await? {
             out.push(flat);
         }
     }
@@ -161,9 +155,10 @@ pub struct CategoryTreeNode {
 /// narrower `int unsigned` (`u32`) -- both columns hold the same category-ID
 /// value space, just with an inconsistent width inherited from Go's own
 /// struct tags, so the widen is a value-preserving cast, not a truncation.
-pub async fn build_tree(pool: &MySqlPool, meta: &CategoryAttributeMeta, root_parent_id: u64) -> Result<Vec<CategoryTreeNode>, sqlx::Error> {
-    let categories = find_all(pool).await?;
-    let flattened = batch_flatten(pool, meta, &categories).await?;
+pub async fn build_tree(pool: impl Into<Db>, meta: &CategoryAttributeMeta, root_parent_id: u64) -> Result<Vec<CategoryTreeNode>, sqlx::Error> {
+    let pool = pool.into();
+    let categories = find_all(&pool).await?;
+    let flattened = batch_flatten(&pool, meta, &categories).await?;
 
     let mut children_of: HashMap<u64, Vec<&Category>> = HashMap::new();
     for c in &categories {

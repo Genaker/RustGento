@@ -13,13 +13,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use database::Db;
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::MySqlPool;
 
 #[derive(Clone)]
 pub struct RealtimeState {
-    pub pool: MySqlPool,
+    pub pool: Db,
     /// `MAGENTO_CRYPT_KEY` -- when empty, the combined `/price-inventory`
     /// endpoint's HMAC gate is skipped entirely, matching Go (`if
     /// MAGENTO_CRYPT_KEY != "" { ...verify... }`).

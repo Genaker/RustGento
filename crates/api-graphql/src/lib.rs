@@ -67,7 +67,7 @@ mod http_tests {
     async fn live_router() -> Option<Router> {
         let pool = {
             let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
-            sqlx::mysql::MySqlPoolOptions::new().acquire_timeout(std::time::Duration::from_secs(3)).connect(&url).await.ok()?
+            database::Db::connect(&url, std::time::Duration::from_secs(3)).await.ok()?
         };
         let product_code_map = repository::product_db::load_attribute_code_map(&pool).await.ok()?;
         let category_meta = repository::category_db::load_attribute_meta(&pool).await.ok()?;

@@ -36,7 +36,7 @@ mod tests {
 
     async fn test_state() -> Option<WebState> {
         let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
-        let pool = sqlx::mysql::MySqlPoolOptions::new().acquire_timeout(std::time::Duration::from_secs(3)).connect(&url).await.ok()?;
+        let pool = database::Db::connect(&url, std::time::Duration::from_secs(3)).await.ok()?;
         WebState::new(pool).await.ok()
     }
 
@@ -107,11 +107,11 @@ mod tests {
     async fn known_product_renders_a_page() {
         let Some(pool) = ({
             let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
-            sqlx::mysql::MySqlPoolOptions::new().acquire_timeout(std::time::Duration::from_secs(3)).connect(&url).await.ok()
+            database::Db::connect(&url, std::time::Duration::from_secs(3)).await.ok()
         }) else {
             return;
         };
-        let entity_id: Option<u64> = sqlx::query_scalar("SELECT entity_id FROM catalog_product_entity WHERE sku = 'SAMPLE-SKU-0000'").fetch_optional(&pool).await.unwrap();
+        let entity_id: Option<u64> = pool.query("SELECT entity_id FROM catalog_product_entity WHERE sku = 'SAMPLE-SKU-0000'").fetch_scalar_optional().await.unwrap();
         let Some(entity_id) = entity_id else { return };
 
         let state = WebState::new(pool).await.unwrap();

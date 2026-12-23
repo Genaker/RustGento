@@ -1,12 +1,12 @@
+use database::Db;
 use repository::{AttributeCodeMap, CategoryAttributeMeta, FlatCache};
-use sqlx::MySqlPool;
 use std::sync::Arc;
 
 /// Data injected into every GraphQL resolver's context -- the GraphQL-layer
 /// analog of `api_rest::state::AppState`.
 #[derive(Clone)]
 pub struct GraphQLContext {
-    pub pool: MySqlPool,
+    pub pool: Db,
     pub product_cache: Arc<FlatCache>,
     pub category_cache: Arc<FlatCache>,
     pub product_code_map: Arc<AttributeCodeMap>,

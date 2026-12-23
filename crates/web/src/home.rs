@@ -6,10 +6,12 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
 pub async fn show(State(state): State<WebState>) -> Response {
-    let product_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_product_entity").fetch_one(&state.pool).await.unwrap_or(0);
-    let category_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catalog_category_entity").fetch_one(&state.pool).await.unwrap_or(0);
-    let featured_category_id: Option<u64> = sqlx::query_scalar("SELECT category_id FROM catalog_category_product GROUP BY category_id ORDER BY COUNT(*) DESC LIMIT 1")
-        .fetch_optional(&state.pool)
+    let product_count: i64 = state.pool.query("SELECT COUNT(*) FROM catalog_product_entity").fetch_scalar().await.unwrap_or(0);
+    let category_count: i64 = state.pool.query("SELECT COUNT(*) FROM catalog_category_entity").fetch_scalar().await.unwrap_or(0);
+    let featured_category_id: Option<u64> = state
+        .pool
+        .query("SELECT category_id FROM catalog_category_product GROUP BY category_id ORDER BY COUNT(*) DESC, category_id LIMIT 1")
+        .fetch_scalar_optional()
         .await
         .ok()
         .flatten();
@@ -26,7 +28,7 @@ pub async fn show(State(state): State<WebState>) -> Response {
         product_count,
         category_count,
         featured_category_id,
-        tech_stack: ["Rust", "axum", "sqlx", "askama", "async-graphql", "tokio", "MySQL", "tower-http"].into_iter().map(String::from).collect(),
+        tech_stack: ["Rust", "axum", "sqlx", "askama", "async-graphql", "tokio", state.pool.driver().name(), "tower-http"].into_iter().map(String::from).collect(),
     };
 
     match page.render() {
