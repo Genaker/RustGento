@@ -3,7 +3,8 @@
 //! benchmark output.
 
 use clap::{Parser, ValueEnum};
-use config::{DbConfig, PgDbConfig};
+use config::DatabaseConfig;
+use database::Db;
 use import::{import_products, import_products_pg, ImportOptions, PgWriteMode};
 use std::fs::File;
 use std::process::ExitCode;
@@ -33,17 +34,15 @@ impl From<PgWriteModeArg> for PgWriteMode {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "gogento-import", about = "Benchmark: import products from CSV into a Magento-shaped MySQL or Postgres schema")]
+#[command(name = "gogento-import", about = "Benchmark: import products from CSV into a Magento database on MySQL or Postgres")]
 struct Args {
     /// Path to the CSV file to import.
     #[arg(short, long)]
     file: String,
 
-    /// Target database. `postgres` writes to the scoped "core" schema in
-    /// `sql/postgres_schema.sql` (entity + EAV values + stock + price only
-    /// -- see that file's header for what's out of scope).
-    #[arg(long, value_enum, default_value_t = Driver::Mysql)]
-    driver: Driver,
+    /// Target database. Defaults to what `DB_DRIVER` says, or `mysql`.
+    #[arg(long, value_enum)]
+    driver: Option<Driver>,
 
     /// Postgres-only: how the 5 EAV value-table flushes write their rows.
     /// `insert` (default) is plain batched `INSERT ... ON CONFLICT`, the
@@ -82,27 +81,27 @@ async fn main() -> ExitCode {
 
     let opts = ImportOptions { store_id: args.store, batch_size: args.batch_size, attribute_set_id: args.attribute_set };
 
-    let result = match args.driver {
-        Driver::Mysql => {
-            let pool = match DbConfig::from_env().build_pool().await {
-                Ok(pool) => pool,
-                Err(e) => {
-                    eprintln!("failed to connect to database: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            import_products(&pool, file, opts).await
+    let db_config = match args.driver {
+        Some(Driver::Mysql) => DatabaseConfig::for_driver(database::Driver::MySql),
+        Some(Driver::Postgres) => DatabaseConfig::for_driver(database::Driver::Postgres),
+        None => match DatabaseConfig::from_env() {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let pool = match db_config.build_pool().await {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("failed to connect to database: {e}");
+            return ExitCode::FAILURE;
         }
-        Driver::Postgres => {
-            let pool = match PgDbConfig::from_env().build_pool().await {
-                Ok(pool) => pool,
-                Err(e) => {
-                    eprintln!("failed to connect to database: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            import_products_pg(&pool, file, opts, args.pg_write_mode.into()).await
-        }
+    };
+    let result = match &pool {
+        Db::MySql(_) => import_products(&pool, file, opts).await,
+        Db::Postgres(pg_pool) => import_products_pg(pg_pool, file, opts, args.pg_write_mode.into()).await,
     };
     let result = match result {
         Ok(r) => r,
@@ -118,8 +117,8 @@ async fn main() -> ExitCode {
     let eav_per_sec = total_eav as f64 / result.total_time.as_secs_f64();
 
     println!("=== Rust Import Performance ===");
-    println!("Driver:         {:?}", args.driver);
-    if args.driver == Driver::Postgres {
+    println!("Driver:         {}", pool.driver().name());
+    if pool.driver() == database::Driver::Postgres {
         println!("PG write mode:  {:?}", args.pg_write_mode);
     }
     println!("Rows in CSV:    {}", result.total_rows);

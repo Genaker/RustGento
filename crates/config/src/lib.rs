@@ -1,6 +1,7 @@
 //! Config layer — env-var driven settings, `.env` file support (ignored if
 //! missing), and MySQL/Postgres pool construction.
 
+use database::{Db, Driver};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{MySqlPool, PgPool};
@@ -60,11 +61,7 @@ impl DbConfig {
     }
 }
 
-/// Connection settings for the Postgres synthetic-import path (see
-/// `import::import_products_pg` and `sql/postgres_schema.sql`) -- a
-/// separate, smaller config struct rather than a generic `DbConfig<Db>`
-/// since Postgres isn't a general-purpose target here, just the one
-/// synthetic-test path.
+/// Connection settings for a Magento database on Postgres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgDbConfig {
     pub host: String,
@@ -103,6 +100,57 @@ impl PgDbConfig {
             .idle_timeout(Duration::from_secs(2 * 60))
             .connect_with(self.connect_options())
             .await
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+#[error("DB_DRIVER must be mysql or postgres, got {0:?}")]
+pub struct UnknownDriver(String);
+
+/// Reads `DB_DRIVER`: `mysql` (the default) or `postgres`. A misspelled value
+/// is an error rather than a silent fallback to the other database.
+pub fn db_driver() -> Result<Driver, UnknownDriver> {
+    match env_or("DB_DRIVER", "mysql").to_lowercase().as_str() {
+        "" | "mysql" => Ok(Driver::MySql),
+        "postgres" | "postgresql" => Ok(Driver::Postgres),
+        other => Err(UnknownDriver(other.to_string())),
+    }
+}
+
+/// Connection settings of the database `DB_DRIVER` names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DatabaseConfig {
+    MySql(DbConfig),
+    Postgres(PgDbConfig),
+}
+
+impl DatabaseConfig {
+    pub fn from_env() -> Result<Self, UnknownDriver> {
+        Ok(Self::for_driver(db_driver()?))
+    }
+
+    /// Reads the `MYSQL_*` or `POSTGRES_*` settings.
+    pub fn for_driver(driver: Driver) -> Self {
+        match driver {
+            Driver::MySql => DatabaseConfig::MySql(DbConfig::from_env()),
+            Driver::Postgres => DatabaseConfig::Postgres(PgDbConfig::from_env()),
+        }
+    }
+
+    pub async fn build_pool(&self) -> Result<Db, sqlx::Error> {
+        Ok(match self {
+            DatabaseConfig::MySql(config) => config.build_pool().await?.into(),
+            DatabaseConfig::Postgres(config) => config.build_pool().await?.into(),
+        })
+    }
+}
+
+impl std::fmt::Display for DatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DatabaseConfig::MySql(c) => write!(f, "MySQL at {}:{}/{}", c.host, c.port, c.database),
+            DatabaseConfig::Postgres(c) => write!(f, "Postgres at {}:{}/{}", c.host, c.port, c.database),
+        }
     }
 }
 
@@ -223,6 +271,22 @@ mod tests {
             }
             Err(e) => eprintln!("skipping: cannot connect to gogento-postgres: {e}"),
         }
+    }
+
+    #[test]
+    fn db_driver_defaults_to_mysql_and_rejects_unknown_names() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("DB_DRIVER");
+        assert_eq!(db_driver(), Ok(Driver::MySql));
+        assert!(matches!(DatabaseConfig::from_env(), Ok(DatabaseConfig::MySql(_))));
+        for name in ["postgres", "postgresql", "Postgres"] {
+            std::env::set_var("DB_DRIVER", name);
+            assert_eq!(db_driver(), Ok(Driver::Postgres));
+        }
+        assert!(matches!(DatabaseConfig::from_env(), Ok(DatabaseConfig::Postgres(_))));
+        std::env::set_var("DB_DRIVER", "oracle");
+        assert!(DatabaseConfig::from_env().is_err());
+        std::env::remove_var("DB_DRIVER");
     }
 
     #[test]

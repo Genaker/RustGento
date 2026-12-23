@@ -1,4 +1,4 @@
-//! REST/GraphQL server binary: connect to MySQL, build the router (REST
+//! REST/GraphQL server binary: connect to the database, build the router (REST
 //! under `/api`, GraphQL at `/graphql`, both timing-instrumented), and serve.
 
 use std::net::SocketAddr;
@@ -9,9 +9,9 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     config::load_dotenv();
 
-    let db_config = config::DbConfig::from_env();
+    let db_config = config::DatabaseConfig::from_env()?;
     let pool = db_config.build_pool().await?;
-    tracing::info!("connected to database at {}:{}", db_config.host, db_config.port);
+    tracing::info!("connected to {db_config}");
 
     let rest_state = api_rest::state::AppState::new(pool.clone()).await?;
 
