@@ -6,9 +6,8 @@
 -- differences from the MySQL originals, both forced by Postgres itself:
 --
 --   1. No unsigned integer types in Postgres -- every MySQL `... unsigned`
---      column becomes a plain signed INTEGER/BIGINT here. The Rust importer
---      casts its u16/u32/u64 values down to i32/i64 when binding against
---      this schema (see `crates/import/src/pg.rs`).
+--      column becomes a plain signed INTEGER/BIGINT here (the `database`
+--      crate converts the values).
 --   2. `ON DUPLICATE KEY UPDATE` has no Postgres equivalent; the importer
 --      uses `INSERT ... ON CONFLICT (...) DO UPDATE` instead, which is why
 --      every upsert-target table below has an explicit UNIQUE constraint on
@@ -22,8 +21,8 @@
 -- Scope: entity + the 5 EAV value tables + stock + price index -- the
 -- "core" path this project's README benchmarks. Categories, tier prices,
 -- product links, custom options, downloadable, bundle, and configurable
--- products are not part of this Postgres mimic (see the top-level README's
--- Postgres section).
+-- products are not part of this Postgres mimic; importing them needs a
+-- whole Magento database (see the top-level README's Postgres section).
 
 CREATE TABLE IF NOT EXISTS eav_attribute (
     attribute_id     SERIAL PRIMARY KEY,

@@ -5,7 +5,8 @@
 A Rust-native Magento catalog API: a REST + GraphQL server backed by a
 flattened EAV (entity-attribute-value) read model, a high-throughput bulk
 CSV product importer, and an HMAC-gated realtime price/inventory API. Built
-on `axum`, `sqlx`, and `async-graphql` against a MySQL-backed Magento schema.
+on `axum`, `sqlx`, and `async-graphql` against a Magento
+database on MySQL or [Postgres](#postgres--postgento).
 
 ## Why this exists
 
@@ -23,9 +24,11 @@ pipeline, and REST/GraphQL/realtime APIs on top.
 
 ## What's here
 
-- **`entity`** — typed structs over the live MySQL schema (CE/`entity_id`
+- **`database`** — the connection pool of MySQL or Postgres and the
+  differences between them
+- **`entity`** — typed structs over the live Magento schema (CE/`entity_id`
   schema; see [Known limitations](#known-limitations))
-- **`config`** — env-driven configuration, MySQL pool construction
+- **`config`** — env-driven configuration, database pool construction
 - **`repository`** — EAV attribute flattening, batched DB fetch/CRUD, an
   in-process flat-result cache, category tree construction
 - **`import`** — CSV → EAV bulk import pipeline: SKU resolution, new-entity
@@ -70,7 +73,7 @@ data with working pagination, breadcrumbs, and image resizing.
 ## Running the server
 
 ```bash
-cp .env.example .env   # point MYSQL_HOST/PORT at your MySQL instance
+cp .env.example .env   # point MYSQL_HOST/PORT at your MySQL instance, or see "Postgres / PostGento"
 cargo build --release --bin gogento-server
 ./target/release/gogento-server
 
@@ -90,12 +93,79 @@ curl 'http://localhost:8080/api/realtime/stock?sku=<sku>'
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `DB_DRIVER` | `mysql` | `mysql` or `postgres` |
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASS` / `MYSQL_DB` | `localhost` / `3306` / `magento` / `magento` / `magento` | MySQL connection |
+| `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_USER` / `POSTGRES_PASS` / `POSTGRES_DB` | `localhost` / `5432` / `magento` / `magento` / `magento` | Postgres connection, with `DB_DRIVER=postgres` |
 | `PORT` | `8080` | HTTP listen port |
 | `AUTH_TYPE` | `basic` | `basic` (uses `API_USER`/`API_PASS`) or `key` (uses `API_KEY`, checked via `X-API-Key` or `Authorization: Bearer`) |
 | `PRODUCT_FLAT_CACHE` | `on` | Set to `off` to bypass the in-process flattened-product cache entirely (useful for benchmarking cold-path latency) |
 | `MAGENTO_CRYPT_KEY` | unset | HMAC key for the realtime API's signed endpoint; when unset, that endpoint's signature check is skipped entirely |
 | `RUST_LOG` | unset | Standard `tracing`/`env_logger`-style log-level filter |
+
+## Postgres / PostGento
+
+RustGento also reads and writes a Magento database on Postgres, as created by
+PostGento. MySQL stays the default.
+
+```bash
+DB_DRIVER=postgres      # mysql is the default
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_USER=magento
+POSTGRES_PASS=magento
+POSTGRES_DB=magento
+```
+
+`DB_DRIVER` is read by the server and by `gogento-import`, whose `--driver
+mysql|postgres` option overrides it (the importer takes its settings from the
+environment only, not from `.env`). The SQL is written once: the `database`
+crate holds the pool of either database and everything they do differently
+(placeholders, upserts, new ids, column types).
+
+Tested on Postgres 18 and MySQL 8.4 with the same demo store (2,046 products,
+Community Edition):
+
+- The REST, GraphQL and realtime APIs and the storefront pages give the same
+  answers on both databases.
+- `gogento-import` writes the same rows on both, for new products and when it
+  updates them: attributes, stock, index prices, tier prices, categories,
+  gallery rows and configurable links; on Postgres also with
+  `--pg-write-mode copy`.
+- Creating, updating and deleting a product and the stock import over REST.
+
+What to know:
+
+- The import of product links, custom options, downloadable products and
+  bundles needs the simplified tables that GoGento's `cmd/seed` creates. It
+  fails on the tables of a real Magento store, on MySQL and on Postgres alike.
+- Search ignores case on both databases, but only MySQL also ignores accents:
+  `é` finds `e` there and not on Postgres.
+- Dates are read and written in UTC, as Magento stores them.
+
+`tests/compare_databases.rs` reads both databases and compares the answers. It
+is skipped unless both are named:
+
+```bash
+COMPARE_MYSQL_URL=mysql://magento:magento@127.0.0.1:3306/magento \
+COMPARE_POSTGRES_URL=postgres://magento:magento@127.0.0.1:5432/magento \
+  cargo test --test compare_databases
+```
+
+With `COMPARE_IMPORT=1` it also imports products into both and compares the
+rows. That writes, so use copies.
+
+`sql/postgres_schema.sql` creates only the core import tables, for trying the
+importer without a Magento database:
+
+```bash
+docker run -d --name gogento-postgres \
+  -e POSTGRES_USER=magento -e POSTGRES_PASSWORD=magento -e POSTGRES_DB=magento \
+  -p 5435:5432 postgres:16-alpine
+docker exec -i gogento-postgres psql -U magento -d magento < sql/postgres_schema.sql
+
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5435 \
+  cargo run --bin gogento-import -- --driver postgres --file fixtures/synthetic_products.csv
+```
 
 ## API overview
 
@@ -135,9 +205,9 @@ cargo test --workspace
 
 Unit tests cover all pure logic (CSV parsing, EAV flattening, stock/price
 value bucketing and validation, pagination math, HMAC signing). DB-touching
-integration tests connect to a live MySQL instance — default
+integration tests connect to a live database seeded by GoGento — default
 `mysql://magento:magento@127.0.0.1:3309/magento`, overridable via
-`GOGENTO_TEST_DATABASE_URL` — and skip gracefully (not fail) if that database
+`GOGENTO_TEST_DATABASE_URL` (a `postgres://` URL runs them on Postgres) — and skip gracefully (not fail) if that database
 isn't reachable, so `cargo test` still passes in an environment with no
 MySQL available.
 
@@ -460,50 +530,6 @@ POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5435 \
   cargo run --release --bin gogento-import -- --driver postgres --file perf_10k_products.csv --batch-size 500
 cargo run --release --bin gogento-import -- --driver mysql --file perf_10k_products.csv --batch-size 500
 ```
-
-## Postgres synthetic import
-
-The importer's primary target is MySQL (see [Known limitations](#known-limitations)),
-but `gogento-import` also has a `--driver postgres` mode: a parallel,
-Postgres-native write path for the "core" import tables (product entity + the
-5 EAV value tables + stock + price index -- the same subset the benchmark
-above exercises). It's a synthetic-data smoke test proving the import logic
-itself (CSV parsing, EAV bucketing, upsert-not-duplicate semantics) isn't
-accidentally MySQL-specific, not a second production target: categories,
-tier pricing, product links, custom options, downloadable, bundle, and
-configurable products aren't part of it.
-
-Postgres has no unsigned integer types and no `ON DUPLICATE KEY UPDATE`/
-`LAST_INSERT_ID()`, so this isn't `sqlx::Database`-generic code shared with
-the MySQL path -- it's `crates/import/src/pg.rs`, a hand-mirrored write path
-using `INSERT ... ON CONFLICT ... DO UPDATE` and `RETURNING sku, entity_id`
-(binding entity/attribute/store IDs down to `i32`/`i64` on the way in). All
-of the DB-free logic -- CSV parsing, EAV bucketing, stock/price collection --
-is reused unchanged from the MySQL path.
-
-```bash
-# Mimic the core tables in a fresh Postgres instance (only the columns this
-# importer actually reads/writes -- see the file's header for the exact
-# MySQL-vs-Postgres differences and what's out of scope):
-docker run -d --name gogento-postgres \
-  -e POSTGRES_USER=magento -e POSTGRES_PASSWORD=magento -e POSTGRES_DB=magento \
-  -p 5435:5432 postgres:16-alpine
-docker exec -i gogento-postgres psql -U magento -d magento < sql/postgres_schema.sql
-
-# Import the same synthetic fixture used in the dual-DB test:
-POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5435 \
-  cargo run --bin gogento-import -- --driver postgres --file fixtures/synthetic_products.csv
-
-# The MySQL path, unchanged, against the same fixture:
-cargo run --bin gogento-import -- --driver mysql --file fixtures/synthetic_products.csv
-```
-
-`crates/import/src/pg.rs`'s test module includes
-`same_synthetic_csv_imports_into_both_mysql_and_postgres`: the same synthetic
-CSV run through both drivers, asserting identical created/EAV counts --
-skipped gracefully if either `GOGENTO_TEST_DATABASE_URL` or
-`GOGENTO_TEST_POSTGRES_URL` (default `postgres://magento:magento@127.0.0.1:5435/magento`)
-isn't reachable.
 
 ## Known limitations
 
