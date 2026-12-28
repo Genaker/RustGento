@@ -2,6 +2,8 @@
 
 # gogento-rust
 
+[![Tests](https://github.com/Genaker/RustGento/actions/workflows/tests.yml/badge.svg)](https://github.com/Genaker/RustGento/actions/workflows/tests.yml)
+
 **Works with MySQL and [Postgres](#postgres--postgento).**
 
 A Rust-native Magento catalog API: a REST + GraphQL server backed by a
@@ -233,6 +235,10 @@ processing-time/DB-time/total-time breakdown.
 ```bash
 cargo test --workspace
 ```
+
+GitHub runs all tests for every push and pull request (`.github/workflows/tests.yml`): on MySQL 8.4, on Postgres 18, and a
+comparison of both, with the same Magento demo store in each. The store can be downloaded for tests on your computer:
+[demo-store](https://github.com/Genaker/postgento/releases/tag/demo-store).
 
 Unit tests cover all pure logic (CSV parsing, EAV flattening, stock/price
 value bucketing and validation, pagination math, HMAC signing). DB-touching

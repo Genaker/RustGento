@@ -1,0 +1,87 @@
+name: Tests
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash # stops when a command before a pipe fails
+jobs:
+  tests:
+    name: MySQL and Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        env: { MYSQL_ROOT_PASSWORD: root, MYSQL_USER: magento, MYSQL_PASSWORD: magento, MYSQL_DATABASE: magento }
+        ports: ["3309:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot" --health-interval 5s --health-retries 30
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_USER: magento, POSTGRES_PASSWORD: magento, POSTGRES_DB: magento }
+        ports: ["5435:5432"]
+        options: --health-cmd "pg_isready -U magento" --health-interval 5s --health-retries 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: Genaker/GoGento, path: GoGento, persist-credentials: false }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: GoGento/go.mod, cache-dependency-path: GoGento/go.sum }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets --locked
+
+      - name: The same demo store in both databases
+        run: |
+          url=https://github.com/Genaker/postgento/releases/download/demo-store
+          curl -fsSL --retry 3 $url/mysql.sql.gz -o /tmp/mysql.sql.gz
+          curl -fsSL --retry 3 $url/postgres.dump -o /tmp/postgres.dump
+          mysql="docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot"
+          postgres="docker exec -i ${{ job.services.postgres.id }}"
+          for name in magento_compare; do
+            $mysql -e "CREATE DATABASE $name COLLATE utf8mb4_general_ci; GRANT ALL ON $name.* TO magento"
+            gunzip -c /tmp/mysql.sql.gz | $mysql $name
+            $postgres createdb -U magento $name
+            $postgres pg_restore -U magento --no-owner -d $name < /tmp/postgres.dump
+          done
+      - name: The small store of GoGento, which has the tables for every kind of import
+        run: |
+          mysql="docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot magento"
+          postgres="docker exec -i ${{ job.services.postgres.id }}"
+          export MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5435 \
+            POSTGRES_USER=magento POSTGRES_PASS=magento POSTGRES_DB=magento_seed
+          $postgres createdb -U magento magento_seed
+          (cd GoGento && DB_DRIVER=mysql go run ./cmd/seed && DB_DRIVER=postgres go run ./cmd/seed)
+          $mysql < sql/mysql_restore_upsert_keys.sql
+          $mysql < sql/mysql_seed_attributes.sql
+          $postgres psql -q -v ON_ERROR_STOP=1 -U magento magento < sql/postgres_schema.sql
+
+      # A test without its database is skipped, here that is a failure. One test connects to nothing on purpose
+      - name: Tests on MySQL
+        run: |
+          GOGENTO_TEST_DATABASE_URL=mysql://magento:magento@127.0.0.1:3309/magento \
+            cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | tee mysql.log
+          ! grep "cannot connect" mysql.log | grep -v nonexistent
+      - name: Tests on Postgres
+        run: |
+          GOGENTO_TEST_DATABASE_URL=postgres://magento:magento@127.0.0.1:5435/magento_seed \
+            cargo test --workspace --locked --no-fail-fast -- --nocapture 2>&1 | tee postgres.log
+          ! grep "cannot connect" postgres.log | grep -v nonexistent
+      - name: Both databases give and store the same
+        env:
+          COMPARE_MYSQL_URL: mysql://magento:magento@127.0.0.1:3309/magento_compare
+          COMPARE_POSTGRES_URL: postgres://magento:magento@127.0.0.1:5435/magento_compare
+        run: |
+          cargo test --locked --test compare_databases -- --nocapture 2>&1 | tee compare.log
+          COMPARE_IMPORT=1 cargo test --locked --test compare_databases writes_store -- --nocapture 2>&1 | tee -a compare.log
+          # the first run leaves out only the import, which writes
+          test "$(grep -c "skipped:" compare.log)" -eq 1
