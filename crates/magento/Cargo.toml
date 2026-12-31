@@ -1,0 +1,19 @@
+[package]
+name = "magento"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+database.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz = "0.10"
+thiserror.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+base64 = "0.22"
+md5 = "0.7"
+html-escape = "0.2"
+futures = "0.3"

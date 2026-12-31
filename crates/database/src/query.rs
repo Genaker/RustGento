@@ -174,6 +174,30 @@ impl<'a> Query<'a> {
         self.fetch_optional().await?.ok_or(sqlx::Error::RowNotFound)
     }
 
+    /// Every row as a JSON object.
+    pub async fn fetch_rows(self) -> Result<Vec<crate::Row>, sqlx::Error> {
+        let (sql, target) = self.prepare()?;
+        match target {
+            Target::MySql(Source::Pool(pool), args) => {
+                sqlx::query_with(&sql, args).fetch_all(pool).await?.into_iter().map(crate::rows::mysql_row).collect()
+            }
+            Target::MySql(Source::Connection(conn), args) => {
+                sqlx::query_with(&sql, args).fetch_all(conn).await?.into_iter().map(crate::rows::mysql_row).collect()
+            }
+            Target::Postgres(Source::Pool(pool), args) => {
+                sqlx::query_with(&sql, args).fetch_all(pool).await?.into_iter().map(crate::rows::postgres_row).collect()
+            }
+            Target::Postgres(Source::Connection(conn), args) => {
+                sqlx::query_with(&sql, args).fetch_all(conn).await?.into_iter().map(crate::rows::postgres_row).collect()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sql(&self) -> &str {
+        &self.sql
+    }
+
     /// The first column of every row.
     pub async fn fetch_scalars<T: Scalar>(self) -> Result<Vec<T>, sqlx::Error> {
         let columns: Vec<T::Column> = run!(self, sqlx::query_scalar_with, fetch_all)?;

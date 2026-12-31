@@ -4,9 +4,11 @@
 //! other crates write SQL that is valid on both.
 
 mod query;
+mod rows;
 mod types;
 
 pub use query::{Query, Record, Values};
+pub use rows::{Arg, Fields, Row};
 pub use types::{Int, Param, Real, Scalar, Timestamp};
 
 use sqlx::mysql::MySqlPoolOptions;
@@ -75,6 +77,16 @@ impl Db {
             Db::MySql(pool) => Query::mysql_pool(pool, sql.into()),
             Db::Postgres(pool) => Query::postgres_pool(pool, sql.into()),
         }
+    }
+
+    /// Rows as JSON objects, of SQL with `:name` parameters (see [`args!`]).
+    pub async fn select(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Vec<Row>, sqlx::Error> {
+        rows::bind_named(self.query(""), sql, args)?.fetch_rows().await
+    }
+
+    /// The first row of [`Db::select`].
+    pub async fn one(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Option<Row>, sqlx::Error> {
+        Ok(self.select(sql, args).await?.into_iter().next())
     }
 
     pub async fn begin(&self) -> Result<Tx, sqlx::Error> {

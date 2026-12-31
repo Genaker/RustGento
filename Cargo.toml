@@ -17,6 +17,7 @@ members = [
     "crates/api-graphql",
     "crates/api-realtime",
     "crates/web",
+    "crates/magento",
 ]
 
 [workspace.package]
@@ -40,6 +41,7 @@ entity = { path = "crates/entity" }
 config = { path = "crates/config" }
 repository = { path = "crates/repository" }
 import = { path = "crates/import" }
+magento = { path = "crates/magento" }
 
 [[bin]]
 name = "gogento-import"
