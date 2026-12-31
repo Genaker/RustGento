@@ -51,13 +51,9 @@ impl Categories<'_> {
             let own: Vec<i64> = rows.iter().map(|row| row.int("entity_id")).collect();
             // the categories above the first level come with the same query
             let parents: Vec<i64> = if step == 0 {
-                unique(
-                    rows.iter()
-                        .flat_map(|row| path(row))
-                        .filter(|id| !own.contains(id)),
-                )
-                .into_iter()
-                .collect()
+                unique(rows.iter().flat_map(path).filter(|id| !own.contains(id)))
+                    .into_iter()
+                    .collect()
             } else {
                 Vec::new()
             };

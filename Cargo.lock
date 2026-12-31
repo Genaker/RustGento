@@ -1783,6 +1783,7 @@ dependencies = [
  "async-graphql-parser",
  "async-graphql-value",
  "axum",
+ "database",
  "futures",
  "http-body-util",
  "magento",
@@ -3003,6 +3004,7 @@ name = "storefront"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "database",
  "futures",
  "html-escape",
  "http-body-util",

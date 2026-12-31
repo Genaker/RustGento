@@ -85,3 +85,11 @@ jobs:
           COMPARE_IMPORT=1 cargo test --locked --test compare_databases writes_store -- --nocapture 2>&1 | tee -a compare.log
           # the first run leaves out only the import, which writes
           test "$(grep -c "skipped:" compare.log)" -eq 1
+      - name: Magento's GraphQL and the storefront on the demo store, both databases
+        env:
+          COMPARE_MYSQL_URL: mysql://magento:magento@127.0.0.1:3309/magento_compare
+          COMPARE_POSTGRES_URL: postgres://magento:magento@127.0.0.1:5435/magento_compare
+        run: |
+          cargo test --locked -p magento-graphql -p storefront --test both_databases --test shop -- --nocapture 2>&1 | tee shop.log
+          ! grep "skipped:" shop.log
+          test "$(grep -c "test result: ok. 2 passed" shop.log)" -eq 2

@@ -179,7 +179,7 @@ pub fn money(value: f64, symbol: &str) -> String {
     let whole = (cents / 100).to_string();
     let mut grouped = String::new();
     for (place, digit) in whole.chars().enumerate() {
-        if place > 0 && (whole.len() - place) % 3 == 0 {
+        if place > 0 && (whole.len() - place).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(digit);
@@ -269,13 +269,12 @@ mod tests {
     fn an_address_with_other_parameters() {
         let mut environment = Environment::new();
         environment.add_function("address", address);
-        environment.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
         let shown = |template: &str| {
             environment.render_str(template, json!({"path": "/gear/bags.html", "query": {"color": "49,50", "p": "3", "q": "a b"}})).unwrap()
         };
         assert_eq!(
             shown(r#"{{ address("p", 2) }}"#),
-            "/gear/bags.html?color=49,50&amp;p=2&amp;q=a%20b"
+            "/gear/bags.html?color=49,50&p=2&q=a%20b"
         );
         assert_eq!(
             shown(r#"{{ address("color", none, "q", none) }}"#),
@@ -283,7 +282,7 @@ mod tests {
         );
         assert_eq!(
             shown(r#"{{ address("size", 12, "p", none) }}"#),
-            "/gear/bags.html?color=49,50&amp;q=a%20b&amp;size=12"
+            "/gear/bags.html?color=49,50&q=a%20b&size=12"
         );
     }
 

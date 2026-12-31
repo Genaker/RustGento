@@ -96,7 +96,7 @@ impl Shop {
     pub fn new(magento: Arc<Magento>, settings: Settings) -> Result<Arc<Shop>, String> {
         let api = (!settings.magento_url.is_empty())
             .then(|| Arc::new(MagentoApi::new(&settings.magento_url)));
-        Ok(Self::with(magento, settings, api, Payments::offline())?)
+        Self::with(magento, settings, api, Payments::offline())
     }
 
     /// `api`: who does what Magento has to do; `payments`: the ways to pay that this shop handles.
@@ -106,8 +106,7 @@ impl Shop {
         api: Option<Arc<MagentoApi>>,
         payments: Payments,
     ) -> Result<Arc<Shop>, String> {
-        let theme =
-            Some(std::path::Path::new(&settings.theme)).filter(|_| !settings.theme.is_empty());
+        let theme = (!settings.theme.is_empty()).then(|| std::path::Path::new(&settings.theme));
         // without the key a customer would see the prices of guests and pay others
         let has_key = magento.options.crypt_key.is_some();
         Ok(Arc::new(Shop {

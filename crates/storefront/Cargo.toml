@@ -21,5 +21,6 @@ sha2 = "0.10"
 futures = "0.3"
 
 [dev-dependencies]
+database.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
