@@ -47,7 +47,11 @@ impl<'r> Decode<'r, MySql> for Int {
             return Ok(Int(None));
         }
         let unsigned = <u64 as Type<MySql>>::compatible(&value.type_info());
-        Ok(Int(Some(if unsigned { <u64 as Decode<MySql>>::decode(value)?.try_into()? } else { <i64 as Decode<MySql>>::decode(value)? })))
+        Ok(Int(Some(if unsigned {
+            <u64 as Decode<MySql>>::decode(value)?.try_into()?
+        } else {
+            <i64 as Decode<MySql>>::decode(value)?
+        })))
     }
 }
 
@@ -57,7 +61,9 @@ impl Type<Postgres> for Int {
     }
 
     fn compatible(ty: &PgTypeInfo) -> bool {
-        <i64 as Type<Postgres>>::compatible(ty) || <i32 as Type<Postgres>>::compatible(ty) || <i16 as Type<Postgres>>::compatible(ty)
+        <i64 as Type<Postgres>>::compatible(ty)
+            || <i32 as Type<Postgres>>::compatible(ty)
+            || <i16 as Type<Postgres>>::compatible(ty)
     }
 }
 
@@ -124,7 +130,9 @@ impl<'r> Decode<'r, MySql> for Timestamp {
         if value.is_null() {
             return Ok(Timestamp(None));
         }
-        Ok(Timestamp(Some(<DateTime<Utc> as Decode<MySql>>::decode(value)?)))
+        Ok(Timestamp(Some(<DateTime<Utc> as Decode<MySql>>::decode(
+            value,
+        )?)))
     }
 }
 
@@ -134,7 +142,8 @@ impl Type<Postgres> for Timestamp {
     }
 
     fn compatible(ty: &PgTypeInfo) -> bool {
-        <NaiveDateTime as Type<Postgres>>::compatible(ty) || <DateTime<Utc> as Type<Postgres>>::compatible(ty)
+        <NaiveDateTime as Type<Postgres>>::compatible(ty)
+            || <DateTime<Utc> as Type<Postgres>>::compatible(ty)
     }
 }
 
@@ -154,7 +163,12 @@ impl<'r> Decode<'r, Postgres> for Timestamp {
 
 /// A single-column result, read by [`crate::Query::fetch_scalars`].
 pub trait Scalar: Sized + Send {
-    type Column: Type<MySql> + Type<Postgres> + for<'r> Decode<'r, MySql> + for<'r> Decode<'r, Postgres> + Send + Unpin;
+    type Column: Type<MySql>
+        + Type<Postgres>
+        + for<'r> Decode<'r, MySql>
+        + for<'r> Decode<'r, Postgres>
+        + Send
+        + Unpin;
 
     fn from_column(column: Self::Column) -> Result<Self, BoxDynError>;
 }
@@ -320,7 +334,10 @@ mod tests {
     #[test]
     fn decimals_become_the_nearest_double() {
         assert_eq!(decimal_to_f64("9.990000".parse().unwrap()).unwrap(), 9.99);
-        assert_eq!(decimal_to_f64("99999999.999999".parse().unwrap()).unwrap(), 99999999.999999);
+        assert_eq!(
+            decimal_to_f64("99999999.999999".parse().unwrap()).unwrap(),
+            99999999.999999
+        );
     }
 
     #[test]

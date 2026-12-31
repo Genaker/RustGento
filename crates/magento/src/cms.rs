@@ -8,7 +8,8 @@ pub struct Cms<'a>(pub &'a Magento);
 impl Cms<'_> {
     /// An active page by its identifier; the one of the store view before the one for all.
     pub async fn page(&self, identifier: &str, store: &Store) -> Result<Option<Row>> {
-        self.one_page("p.identifier = :key", identifier.into(), store).await
+        self.one_page("p.identifier = :key", identifier.into(), store)
+            .await
     }
 
     pub async fn page_by_id(&self, id: i64, store: &Store) -> Result<Option<Row>> {
@@ -20,11 +21,19 @@ impl Cms<'_> {
             "SELECT p.* FROM cms_page p JOIN cms_page_store s ON s.page_id = p.page_id
              WHERE {by} AND p.is_active = 1 AND s.store_id IN (0, :store) ORDER BY s.store_id DESC LIMIT 1"
         );
-        Ok(self.0.db.one(&sql, &[("key", key), ("store", store.store_id.into())]).await?)
+        Ok(self
+            .0
+            .db
+            .one(&sql, &[("key", key), ("store", store.store_id.into())])
+            .await?)
     }
 
     /// identifier => the block
-    pub async fn blocks(&self, identifiers: &[String], store: &Store) -> Result<HashMap<String, Row>> {
+    pub async fn blocks(
+        &self,
+        identifiers: &[String],
+        store: &Store,
+    ) -> Result<HashMap<String, Row>> {
         if identifiers.is_empty() {
             return Ok(HashMap::new());
         }
@@ -37,6 +46,9 @@ impl Cms<'_> {
                 args! {identifiers: unique(identifiers.iter().cloned()), store: store.store_id},
             )
             .await?;
-        Ok(rows.into_iter().map(|row| (row.text("identifier").to_string(), row)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.text("identifier").to_string(), row))
+            .collect())
     }
 }

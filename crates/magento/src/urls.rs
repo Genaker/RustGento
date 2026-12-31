@@ -23,10 +23,24 @@ impl Urls<'_> {
         if url.contains("://") || url.starts_with("//") {
             return Err(Error::not_answered("absolute URL"));
         }
-        let (path, query) = url.split_once('?').map_or((url, None), |(path, query)| (path, Some(query)));
-        let path = path.split('#').next().unwrap_or_default().trim_start_matches('/');
-        let home = self.0.stores().config_or("web/default/cms_home_page", store, "home").await?;
-        let path = if path.is_empty() { home.split('|').next().unwrap_or("home").to_string() } else { path.to_string() };
+        let (path, query) = url
+            .split_once('?')
+            .map_or((url, None), |(path, query)| (path, Some(query)));
+        let path = path
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('/');
+        let home = self
+            .0
+            .stores()
+            .config_or("web/default/cms_home_page", store, "home")
+            .await?;
+        let path = if path.is_empty() {
+            home.split('|').next().unwrap_or("home").to_string()
+        } else {
+            path.to_string()
+        };
         let first = match self.row(&path, store).await? {
             Some(row) => row,
             None => match self.by_target(&path, store).await? {
@@ -58,7 +72,12 @@ impl Urls<'_> {
         if code == 0 && asked.trim_end_matches('/') == path.trim_end_matches('/') && asked != path {
             code = 301; // only the last slash differs
         }
-        let to = if REDIRECTS.contains(&row.int("redirect_type")) { row.text("target_path") } else { row.text("request_path") }.to_string();
+        let to = if REDIRECTS.contains(&row.int("redirect_type")) {
+            row.text("target_path")
+        } else {
+            row.text("request_path")
+        }
+        .to_string();
         if row.int("entity_id") == 0 {
             if let Some(known) = self.by_target(row.text("target_path"), store).await? {
                 row = known;
@@ -87,7 +106,10 @@ impl Urls<'_> {
                 args! {type: kind, ids: ids, store: store.store_id},
             )
             .await?;
-        Ok(rows.iter().map(|row| (row.int("entity_id"), row.text("request_path").to_string())).collect())
+        Ok(rows
+            .iter()
+            .map(|row| (row.int("entity_id"), row.text("request_path").to_string()))
+            .collect())
     }
 
     /// The addresses of the products a shopper finds in the catalog, the oldest first.
@@ -99,13 +121,23 @@ impl Urls<'_> {
                  WHERE i.product_id = u.entity_id AND i.store_id = :store AND i.visibility IN (2, 4))
              ORDER BY u.entity_id LIMIT :limit"
         );
-        let rows = self.0.db.select(&sql, args! {store: store.store_id, limit: limit}).await?;
-        Ok(rows.iter().map(|row| row.text("request_path").to_string()).collect())
+        let rows = self
+            .0
+            .db
+            .select(&sql, args! {store: store.store_id, limit: limit})
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| row.text("request_path").to_string())
+            .collect())
     }
 
     async fn row(&self, path: &str, store: &Store) -> Result<Option<Row>> {
         let decoded = decode(path);
-        let paths = unique([path, decoded.as_str()].iter().flat_map(|one| ["", "/"].map(|end| format!("{}{end}", one.trim_end_matches('/')))));
+        let paths =
+            unique([path, decoded.as_str()].iter().flat_map(|one| {
+                ["", "/"].map(|end| format!("{}{end}", one.trim_end_matches('/')))
+            }));
         let rows = self
             .0
             .db
@@ -114,12 +146,18 @@ impl Urls<'_> {
                 args! {paths: paths, store: store.store_id},
             )
             .await?;
-        Ok(rows.into_iter().min_by_key(|row| row.text("request_path") != path))
+        Ok(rows
+            .into_iter()
+            .min_by_key(|row| row.text("request_path") != path))
     }
 
     async fn by_target(&self, path: &str, store: &Store) -> Result<Option<Row>> {
         let sql = "SELECT * FROM url_rewrite WHERE target_path = :path AND store_id = :store ORDER BY url_rewrite_id LIMIT 1";
-        Ok(self.0.db.one(sql, args! {path: path, store: store.store_id}).await?)
+        Ok(self
+            .0
+            .db
+            .one(sql, args! {path: path, store: store.store_id})
+            .await?)
     }
 }
 
@@ -128,7 +166,10 @@ fn decode(path: &str) -> String {
     let bytes = path.as_bytes();
     let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
     while at < bytes.len() {
-        let hex = bytes.get(at + 1..at + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         match (bytes[at], hex) {
             (b'%', Some(byte)) => {
                 out.push(byte);

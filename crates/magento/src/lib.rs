@@ -75,7 +75,11 @@ pub struct Options {
 
 impl Options {
     pub fn from_env() -> Self {
-        Options { opensearch_url: std::env::var("OPENSEARCH_URL").ok().filter(|url| !url.is_empty()) }
+        Options {
+            opensearch_url: std::env::var("OPENSEARCH_URL")
+                .ok()
+                .filter(|url| !url.is_empty()),
+        }
     }
 }
 
@@ -91,8 +95,15 @@ const REMEMBERED: Duration = Duration::from_secs(60);
 
 impl Magento {
     pub fn new(db: impl Into<Db>, options: Options) -> Self {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(5));
-        Magento { db: db.into(), options, cache: cache::Cache::default(), http: http.build().expect("an HTTP client") }
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(5));
+        Magento {
+            db: db.into(),
+            options,
+            cache: cache::Cache::default(),
+            http: http.build().expect("an HTTP client"),
+        }
     }
 
     pub fn stores(&self) -> Stores<'_> {
@@ -184,7 +195,10 @@ pub fn id_of_uid(uid: &str) -> Option<i64> {
 /// The values in their order, each once.
 pub fn unique<T: Clone + Eq + Hash>(values: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut seen = HashSet::new();
-    values.into_iter().filter(|value| seen.insert(value.clone())).collect()
+    values
+        .into_iter()
+        .filter(|value| seen.insert(value.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -194,7 +208,10 @@ mod tests {
     #[test]
     fn names_ids_and_lists() {
         assert_eq!(plain("Band&trade; &amp; more"), "Band™ & more");
-        assert_eq!((uid(42), id_of_uid("NDI="), id_of_uid("?")), ("NDI=".to_string(), Some(42), None));
+        assert_eq!(
+            (uid(42), id_of_uid("NDI="), id_of_uid("?")),
+            ("NDI=".to_string(), Some(42), None)
+        );
         assert_eq!(unique([3, 1, 3, 2, 1]), [3, 1, 2]);
     }
 }

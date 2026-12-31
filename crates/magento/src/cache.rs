@@ -17,12 +17,21 @@ impl Cache {
         T: Send + Sync + 'static,
         F: Future<Output = Result<T>>,
     {
-        let kept = self.0.lock().unwrap().get(key).filter(|(until, _)| *until > Instant::now()).map(|(_, value)| value.clone());
+        let kept = self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|(until, _)| *until > Instant::now())
+            .map(|(_, value)| value.clone());
         if let Some(value) = kept.and_then(|value| value.downcast::<T>().ok()) {
             return Ok(value);
         }
         let value = Arc::new(make.await?);
-        self.0.lock().unwrap().insert(key.to_string(), (Instant::now() + time, value.clone()));
+        self.0
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), (Instant::now() + time, value.clone()));
         Ok(value)
     }
 

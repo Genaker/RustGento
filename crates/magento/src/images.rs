@@ -11,9 +11,18 @@ impl Images<'_> {
     pub async fn base_url(&self, store: &Store) -> Result<String> {
         let stores = self.0.stores();
         for scheme in ["secure", "unsecure"] {
-            let media = stores.config(&format!("web/{scheme}/base_media_url"), store).await?.filter(|url| !url.is_empty());
-            let base = stores.config(&format!("web/{scheme}/base_url"), store).await?.filter(|url| !url.is_empty());
-            if let Some(url) = media.or(base.map(|base| format!("{base}media/"))).filter(|url| !url.contains("{{")) {
+            let media = stores
+                .config(&format!("web/{scheme}/base_media_url"), store)
+                .await?
+                .filter(|url| !url.is_empty());
+            let base = stores
+                .config(&format!("web/{scheme}/base_url"), store)
+                .await?
+                .filter(|url| !url.is_empty());
+            if let Some(url) = media
+                .or(base.map(|base| format!("{base}media/")))
+                .filter(|url| !url.contains("{{"))
+            {
                 return Ok(url);
             }
         }
@@ -27,13 +36,23 @@ impl Images<'_> {
             return Err(Error::not_answered("placeholder picture"));
         };
         let stores = self.0.stores();
-        if stores.config("design/watermark/small_image_image", store).await?.is_some_and(|image| !image.is_empty()) {
+        if stores
+            .config("design/watermark/small_image_image", store)
+            .await?
+            .is_some_and(|image| !image.is_empty())
+        {
             return Err(Error::not_answered("watermark"));
         }
-        let quality = stores.config_or("system/upload_configuration/jpeg_quality", store, "80").await?;
+        let quality = stores
+            .config_or("system/upload_configuration/jpeg_quality", store, "80")
+            .await?;
         let quality: i64 = quality.parse().unwrap_or(80);
         let settings = format!("h:empty_w:empty_rgb255,255,255_r:empty_q:{quality}_proportional_frame_transparency_doconstrainonly");
-        Ok(format!("{}catalog/product/cache/{:x}{file}", self.base_url(store).await?, md5::compute(settings)))
+        Ok(format!(
+            "{}catalog/product/cache/{:x}{file}",
+            self.base_url(store).await?,
+            md5::compute(settings)
+        ))
     }
 
     /// id => `[{file, label, position, disabled, type}]`; a label that was never set is null

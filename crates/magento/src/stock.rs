@@ -10,7 +10,12 @@ impl Stock<'_> {
             if !self.0.has_table("inventory_stock").await? {
                 return Ok(1);
             }
-            Ok(self.0.db.one("SELECT COUNT(*) AS total FROM inventory_stock", args! {}).await?.map_or(1, |row| row.int("total")))
+            Ok(self
+                .0
+                .db
+                .one("SELECT COUNT(*) AS total FROM inventory_stock", args! {})
+                .await?
+                .map_or(1, |row| row.int("total")))
         };
         if *self.0.cache.remember("stocks", REMEMBERED, count).await? > 1 {
             return Err(Error::not_answered("several stocks"));
@@ -25,10 +30,20 @@ impl Stock<'_> {
             return Ok(HashSet::new());
         }
         let sql = "SELECT product_id FROM cataloginventory_stock_status WHERE product_id IN :ids AND stock_status = 1";
-        Ok(self.0.db.select(sql, args! {ids: ids}).await?.iter().map(|row| row.int("product_id")).collect())
+        Ok(self
+            .0
+            .db
+            .select(sql, args! {ids: ids})
+            .await?
+            .iter()
+            .map(|row| row.int("product_id"))
+            .collect())
     }
 
     pub async fn shows_sold_out(&self, store: &Store) -> Result<bool> {
-        self.0.stores().is_on("cataloginventory/options/show_out_of_stock", store).await
+        self.0
+            .stores()
+            .is_on("cataloginventory/options/show_out_of_stock", store)
+            .await
     }
 }

@@ -88,7 +88,11 @@ macro_rules! args {
 
 /// Puts the SQL with its `:name` parameters into a query. A name is a colon
 /// followed by a letter, so `::` casts and times in text must not be used.
-pub(crate) fn bind_named<'a>(mut query: Query<'a>, sql: &str, args: &[(&str, Arg)]) -> Result<Query<'a>, sqlx::Error> {
+pub(crate) fn bind_named<'a>(
+    mut query: Query<'a>,
+    sql: &str,
+    args: &[(&str, Arg)],
+) -> Result<Query<'a>, sqlx::Error> {
     let bytes = sql.as_bytes();
     let (mut at, mut from) = (0, 0);
     while at < bytes.len() {
@@ -100,12 +104,18 @@ pub(crate) fn bind_named<'a>(mut query: Query<'a>, sql: &str, args: &[(&str, Arg
             at += 1;
             continue;
         }
-        let end = (at + 1..bytes.len()).find(|&i| !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')).unwrap_or(bytes.len());
+        let end = (at + 1..bytes.len())
+            .find(|&i| !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_'))
+            .unwrap_or(bytes.len());
         let name = &sql[at + 1..end];
         let (_, arg) = args
             .iter()
             .find(|(known, _)| *known == name)
-            .ok_or_else(|| sqlx::Error::Protocol(format!("the query has :{name} and no such parameter was given")))?;
+            .ok_or_else(|| {
+                sqlx::Error::Protocol(format!(
+                    "the query has :{name} and no such parameter was given"
+                ))
+            })?;
         query.push(&sql[from..at]);
         match arg {
             Arg::Int(value) => drop(query.push_bind(*value)),
@@ -150,15 +160,18 @@ pub(crate) fn mysql_row(row: MySqlRow) -> Result<Row, sqlx::Error> {
             Value::Null
         } else {
             match column.type_info().name() {
-                "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" => Value::from(get!(row, at, i64)?),
-                "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED" | "BIGINT UNSIGNED" | "YEAR" => {
-                    Value::from(get!(row, at, u64)?)
+                "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" => {
+                    Value::from(get!(row, at, i64)?)
                 }
+                "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED"
+                | "INT UNSIGNED" | "BIGINT UNSIGNED" | "YEAR" => Value::from(get!(row, at, u64)?),
                 "DECIMAL" => decimal(get!(row, at, Decimal)?),
                 "FLOAT" => real(get!(row, at, f32)?.into()),
                 "DOUBLE" => real(get!(row, at, f64)?),
                 "DATETIME" => Value::String(get!(row, at, NaiveDateTime)?.format(TIME).to_string()),
-                "TIMESTAMP" => Value::String(get!(row, at, DateTime<Utc>)?.format(TIME).to_string()),
+                "TIMESTAMP" => {
+                    Value::String(get!(row, at, DateTime<Utc>)?.format(TIME).to_string())
+                }
                 "DATE" => Value::String(get!(row, at, NaiveDate)?.to_string()),
                 _ => text(row.try_get_unchecked::<Vec<u8>, _>(at)?),
             }
@@ -182,8 +195,12 @@ pub(crate) fn postgres_row(row: PgRow) -> Result<Row, sqlx::Error> {
                 "NUMERIC" => decimal(get!(row, at, Decimal)?),
                 "FLOAT4" => real(get!(row, at, f32)?.into()),
                 "FLOAT8" => real(get!(row, at, f64)?),
-                "TIMESTAMP" => Value::String(get!(row, at, NaiveDateTime)?.format(TIME).to_string()),
-                "TIMESTAMPTZ" => Value::String(get!(row, at, DateTime<Utc>)?.format(TIME).to_string()),
+                "TIMESTAMP" => {
+                    Value::String(get!(row, at, NaiveDateTime)?.format(TIME).to_string())
+                }
+                "TIMESTAMPTZ" => {
+                    Value::String(get!(row, at, DateTime<Utc>)?.format(TIME).to_string())
+                }
                 "DATE" => Value::String(get!(row, at, NaiveDate)?.to_string()),
                 // the binary form of jsonb begins with its version
                 "JSONB" => text(row.try_get_unchecked::<Vec<u8>, _>(at)?.split_off(1)),
@@ -206,7 +223,9 @@ pub trait Fields {
 
     fn opt_int(&self, name: &str) -> Option<i64> {
         match self.value(name) {
-            Value::Number(number) => number.as_i64().or_else(|| number.as_f64().map(|real| real as i64)),
+            Value::Number(number) => number
+                .as_i64()
+                .or_else(|| number.as_f64().map(|real| real as i64)),
             Value::String(text) => text.trim().parse().ok(),
             Value::Bool(yes) => Some(i64::from(*yes)),
             _ => None,
@@ -255,25 +274,56 @@ mod tests {
 
     fn sql_of(sql: &str, args: &[(&str, Arg)]) -> Result<String, sqlx::Error> {
         let pool = MySqlPool::connect_lazy("mysql://user:pass@127.0.0.1:1/db").unwrap();
-        Ok(bind_named(Query::mysql_pool(&pool, String::new()), sql, args)?.sql().to_string())
+        Ok(
+            bind_named(Query::mysql_pool(&pool, String::new()), sql, args)?
+                .sql()
+                .to_string(),
+        )
     }
 
     #[tokio::test]
     async fn names_become_placeholders_and_lists_are_spread() {
-        let sql = sql_of("a = :one AND b IN :many AND c IN :none AND d = :one", args! {one: 1, many: vec![1, 2, 3], none: Vec::<i64>::new()});
-        assert_eq!(sql.unwrap(), "a = ? AND b IN (?,?,?) AND c IN (NULL) AND d = ?");
+        let sql = sql_of(
+            "a = :one AND b IN :many AND c IN :none AND d = :one",
+            args! {one: 1, many: vec![1, 2, 3], none: Vec::<i64>::new()},
+        );
+        assert_eq!(
+            sql.unwrap(),
+            "a = ? AND b IN (?,?,?) AND c IN (NULL) AND d = ?"
+        );
     }
 
     #[tokio::test]
     async fn a_name_without_a_value_is_an_error_and_a_cast_is_not_a_name() {
         assert!(sql_of("a = :missing", args! {}).is_err());
-        assert_eq!(sql_of("a::text = 'x' AND b = :b", args! {b: "y"}).unwrap(), "a::text = 'x' AND b = ?");
+        assert_eq!(
+            sql_of("a::text = 'x' AND b = :b", args! {b: "y"}).unwrap(),
+            "a::text = 'x' AND b = ?"
+        );
     }
 
     #[test]
     fn fields_are_read_leniently() {
-        let row: Row = serde_json::from_str(r#"{"id": 7, "price": 9.5, "status": "1", "name": "", "none": null}"#).unwrap();
-        assert_eq!((row.int("id"), row.int("status"), row.int("none"), row.real("price")), (7, 1, 0, 9.5));
-        assert_eq!((row.text("name"), row.opt_text("name"), row.opt_int("missing")), ("", None, None));
+        let row: Row = serde_json::from_str(
+            r#"{"id": 7, "price": 9.5, "status": "1", "name": "", "none": null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                row.int("id"),
+                row.int("status"),
+                row.int("none"),
+                row.real("price")
+            ),
+            (7, 1, 0, 9.5)
+        );
+        assert_eq!(
+            (
+                row.text("name"),
+                row.opt_text("name"),
+                row.opt_int("missing")
+            ),
+            ("", None, None)
+        );
     }
 }

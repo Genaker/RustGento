@@ -55,8 +55,13 @@ impl Variants<'_> {
             .await?;
         let names = self.0.attributes().labels(store.store_id).await?;
         for row in &rows {
-            let general = names.get(&row.int("attribute_id")).map_or(row.text("frontend_label"), String::as_str);
-            let label = row.opt_text("own_label").filter(|_| row.int("use_default") == 0).unwrap_or(general);
+            let general = names
+                .get(&row.int("attribute_id"))
+                .map_or(row.text("frontend_label"), String::as_str);
+            let label = row
+                .opt_text("own_label")
+                .filter(|_| row.int("use_default") == 0)
+                .unwrap_or(general);
             found.entry(row.int("product_id")).or_default().push(json!({
                 "attribute_id": row.int("attribute_id"), "code": row.text("code"), "position": row.int("position"), "label": label,
             }));
@@ -65,25 +70,67 @@ impl Variants<'_> {
     }
 
     /// Puts `options` and `variants` into configurable products (of `Products::load`).
-    pub async fn add(&self, products: &mut [Value], offers: &HashMap<i64, Vec<Row>>, store: &Store, parts: &Parts) -> Result<()> {
-        let parents: Vec<i64> = products.iter().filter(|one| one["type"] == "configurable").map(|one| one.int("id")).collect();
+    pub async fn add(
+        &self,
+        products: &mut [Value],
+        offers: &HashMap<i64, Vec<Row>>,
+        store: &Store,
+        parts: &Parts,
+    ) -> Result<()> {
+        let parents: Vec<i64> = products
+            .iter()
+            .filter(|one| one["type"] == "configurable")
+            .map(|one| one.int("id"))
+            .collect();
         let mut options = self.options(&parents, store).await?;
-        let codes: BTreeSet<String> = options.values().flatten().map(|option| option.text("code").to_string()).collect();
+        let codes: BTreeSet<String> = options
+            .values()
+            .flatten()
+            .map(|option| option.text("code").to_string())
+            .collect();
         let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
-        let ids: Vec<i64> = parents.iter().flat_map(|id| &offers[id]).map(|offer| offer.int("id")).collect();
-        let chosen = self.0.attributes().values(&ids, &codes, store.store_id, Entity::Product).await?;
-        let attributes: BTreeSet<i64> = options.values().flatten().map(|option| option.int("attribute_id")).collect();
-        let labels = self.0.attributes().options(&attributes.into_iter().collect::<Vec<_>>(), store.store_id).await?;
-        let place: HashMap<i64, usize> = labels.iter().enumerate().map(|(number, label)| (label.int("id"), number)).collect();
+        let ids: Vec<i64> = parents
+            .iter()
+            .flat_map(|id| &offers[id])
+            .map(|offer| offer.int("id"))
+            .collect();
+        let chosen = self
+            .0
+            .attributes()
+            .values(&ids, &codes, store.store_id, Entity::Product)
+            .await?;
+        let attributes: BTreeSet<i64> = options
+            .values()
+            .flatten()
+            .map(|option| option.int("attribute_id"))
+            .collect();
+        let labels = self
+            .0
+            .attributes()
+            .options(&attributes.into_iter().collect::<Vec<_>>(), store.store_id)
+            .await?;
+        let place: HashMap<i64, usize> = labels
+            .iter()
+            .enumerate()
+            .map(|(number, label)| (label.int("id"), number))
+            .collect();
         let inside = Box::pin(self.0.products().load_any(&ids, store, parts)).await?;
-        let inside: HashMap<i64, Value> = inside.into_iter().map(|one| (one.int("id"), one)).collect();
-        for product in products.iter_mut().filter(|one| one["type"] == "configurable") {
+        let inside: HashMap<i64, Value> =
+            inside.into_iter().map(|one| (one.int("id"), one)).collect();
+        for product in products
+            .iter_mut()
+            .filter(|one| one["type"] == "configurable")
+        {
             let id = product.int("id");
             let mut own = options.remove(&id).unwrap_or_default();
             let mut variants = Vec::new();
             for offer in &offers[&id] {
                 let values = &chosen[&offer.int("id")];
-                let (Some(one), true) = (inside.get(&offer.int("id")), own.iter().all(|option| values.contains_key(option.text("code")))) else {
+                let (Some(one), true) = (
+                    inside.get(&offer.int("id")),
+                    own.iter()
+                        .all(|option| values.contains_key(option.text("code"))),
+                ) else {
                     continue;
                 };
                 let choice: Vec<Value> = own
@@ -97,10 +144,17 @@ impl Variants<'_> {
                 variants.push(json!({"product": one, "choice": choice}));
             }
             for (number, option) in own.iter_mut().enumerate() {
-                let mut used: Vec<i64> = variants.iter().map(|variant| variant["choice"][number].int("value")).collect();
+                let mut used: Vec<i64> = variants
+                    .iter()
+                    .map(|variant| variant["choice"][number].int("value"))
+                    .collect();
                 used.sort_by_key(|value| place.get(value).copied().unwrap_or(usize::MAX));
                 used.dedup();
-                let values: Vec<Value> = used.iter().filter_map(|value| place.get(value)).map(|at| Value::Object(labels[*at].clone())).collect();
+                let values: Vec<Value> = used
+                    .iter()
+                    .filter_map(|value| place.get(value))
+                    .map(|at| Value::Object(labels[*at].clone()))
+                    .collect();
                 option["values"] = Value::Array(values);
             }
             product["variants"] = Value::Array(variants);
@@ -130,7 +184,10 @@ impl Variants<'_> {
             )
             .await?;
         for row in &rows {
-            found.entry(row.int("product_id")).or_default().push(row.int("id"));
+            found
+                .entry(row.int("product_id"))
+                .or_default()
+                .push(row.int("id"));
         }
         Ok(found)
     }

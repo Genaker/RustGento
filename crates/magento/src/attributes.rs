@@ -67,27 +67,45 @@ impl Attributes<'_> {
                 .await?;
             Ok(rows.iter().map(attribute).collect::<Vec<_>>())
         };
-        self.0.cache.remember(&format!("attributes {}", entity.table()), REMEMBERED, load).await
+        self.0
+            .cache
+            .remember(&format!("attributes {}", entity.table()), REMEMBERED, load)
+            .await
     }
 
     pub async fn get(&self, code: &str, entity: Entity) -> Result<Option<Attribute>> {
-        Ok(self.all(entity).await?.iter().find(|one| one.code == code).cloned())
+        Ok(self
+            .all(entity)
+            .await?
+            .iter()
+            .find(|one| one.code == code)
+            .cloned())
     }
 
     /// id => {code: value}, as text; the value of the store view before the
     /// default one. One query for all.
-    pub async fn values(&self, ids: &[i64], codes: &[&str], store_id: i64, entity: Entity) -> Result<Values> {
+    pub async fn values(
+        &self,
+        ids: &[i64],
+        codes: &[&str],
+        store_id: i64,
+        entity: Entity,
+    ) -> Result<Values> {
         let mut found: Values = ids.iter().map(|id| (*id, HashMap::new())).collect();
         let known = self.all(entity).await?;
         let mut tables: BTreeMap<&str, Vec<&Attribute>> = BTreeMap::new();
-        for one in known.iter().filter(|one| codes.contains(&one.code.as_str()) && BACKENDS.contains(&one.backend.as_str())) {
+        for one in known.iter().filter(|one| {
+            codes.contains(&one.code.as_str()) && BACKENDS.contains(&one.backend.as_str())
+        }) {
             tables.entry(one.backend.as_str()).or_default().push(one);
         }
         if ids.is_empty() || tables.is_empty() {
             return Ok(found);
         }
         // the ids are numbers of the database, so they are written into the SQL: one statement for the five tables
-        let list = |ids: &mut dyn Iterator<Item = i64>| ids.map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let list = |ids: &mut dyn Iterator<Item = i64>| {
+            ids.map(|id| id.to_string()).collect::<Vec<_>>().join(",")
+        };
         let entities = list(&mut ids.iter().copied());
         let parts: Vec<String> = tables
             .iter()
@@ -101,11 +119,24 @@ impl Attributes<'_> {
                 )
             })
             .collect();
-        let mut rows = self.0.db.select(&parts.join(" UNION ALL "), args! {}).await?;
+        let mut rows = self
+            .0
+            .db
+            .select(&parts.join(" UNION ALL "), args! {})
+            .await?;
         rows.sort_by_key(|row| row.int("store_id"));
-        let names: HashMap<i64, &str> = tables.values().flatten().map(|one| (one.id, one.code.as_str())).collect();
+        let names: HashMap<i64, &str> = tables
+            .values()
+            .flatten()
+            .map(|one| (one.id, one.code.as_str()))
+            .collect();
         for row in &rows {
-            let (Some(values), Some(code)) = (found.get_mut(&row.int("entity_id")), names.get(&row.int("attribute_id"))) else { continue };
+            let (Some(values), Some(code)) = (
+                found.get_mut(&row.int("entity_id")),
+                names.get(&row.int("attribute_id")),
+            ) else {
+                continue;
+            };
             match row.value("value").as_str() {
                 Some(value) => values.insert(code.to_string(), value.to_string()),
                 None => values.remove(*code),
@@ -117,10 +148,25 @@ impl Attributes<'_> {
     /// attribute id => its name in the store view, where it has one of its own
     pub async fn labels(&self, store_id: i64) -> Result<Arc<HashMap<i64, String>>> {
         let load = async {
-            let rows = self.0.db.select("SELECT attribute_id, value FROM eav_attribute_label WHERE store_id = :store", args! {store: store_id}).await?;
-            Ok(rows.iter().filter_map(|row| Some((row.int("attribute_id"), row.opt_text("value")?.to_string()))).collect::<HashMap<_, _>>())
+            let rows = self
+                .0
+                .db
+                .select(
+                    "SELECT attribute_id, value FROM eav_attribute_label WHERE store_id = :store",
+                    args! {store: store_id},
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .filter_map(|row| {
+                    Some((row.int("attribute_id"), row.opt_text("value")?.to_string()))
+                })
+                .collect::<HashMap<_, _>>())
         };
-        self.0.cache.remember(&format!("labels {store_id}"), REMEMBERED, load).await
+        self.0
+            .cache
+            .remember(&format!("labels {store_id}"), REMEMBERED, load)
+            .await
     }
 
     /// The options `{id, attribute_id, label, sort_order, swatch_type, swatch}` in the order of the admin.

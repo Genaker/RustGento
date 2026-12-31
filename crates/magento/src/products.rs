@@ -30,7 +30,10 @@ pub struct Parts {
 
 impl Parts {
     pub fn with_attributes(codes: &[&str]) -> Self {
-        Parts { attributes: codes.iter().map(|code| code.to_string()).collect(), ..Parts::default() }
+        Parts {
+            attributes: codes.iter().map(|code| code.to_string()).collect(),
+            ..Parts::default()
+        }
     }
 
     fn linked(&self, part: &str) -> Option<&Parts> {
@@ -67,17 +70,41 @@ impl Parts {
 pub struct Products<'a>(pub &'a Magento);
 
 impl Products<'_> {
-    pub async fn by_sku(&self, skus: &[String], store: &Store, parts: &Parts) -> Result<Vec<Value>> {
+    pub async fn by_sku(
+        &self,
+        skus: &[String],
+        store: &Store,
+        parts: &Parts,
+    ) -> Result<Vec<Value>> {
         if skus.is_empty() {
             return Ok(Vec::new());
         }
         let sql = "SELECT entity_id FROM catalog_product_entity WHERE sku IN :skus ORDER BY entity_id DESC";
-        let rows = self.0.db.select(sql, args! {skus: unique(skus.iter().cloned())}).await?;
-        self.load(&rows.iter().map(|row| row.int("entity_id")).collect::<Vec<_>>(), store, parts).await
+        let rows = self
+            .0
+            .db
+            .select(sql, args! {skus: unique(skus.iter().cloned())})
+            .await?;
+        self.load(
+            &rows
+                .iter()
+                .map(|row| row.int("entity_id"))
+                .collect::<Vec<_>>(),
+            store,
+            parts,
+        )
+        .await
     }
 
     pub async fn id_of(&self, sku: &str) -> Result<Option<i64>> {
-        let row = self.0.db.one("SELECT entity_id FROM catalog_product_entity WHERE sku = :sku", args! {sku: sku}).await?;
+        let row = self
+            .0
+            .db
+            .one(
+                "SELECT entity_id FROM catalog_product_entity WHERE sku = :sku",
+                args! {sku: sku},
+            )
+            .await?;
         Ok(row.map(|row| row.int("entity_id")))
     }
 
@@ -98,24 +125,47 @@ impl Products<'_> {
     }
 
     /// `visibilities`: Magento's numbers of where a product is shown.
-    pub async fn load_seen(&self, ids: &[i64], store: &Store, parts: &Parts, visibilities: Option<&[i64]>) -> Result<Vec<Value>> {
+    pub async fn load_seen(
+        &self,
+        ids: &[i64],
+        store: &Store,
+        parts: &Parts,
+        visibilities: Option<&[i64]>,
+    ) -> Result<Vec<Value>> {
         let ids = unique(ids.iter().copied());
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let m = self.0;
         let roles: &[&str] = if parts.gallery { &ROLES } else { &[] };
-        let codes = unique(ALWAYS.iter().copied().chain(parts.attributes.iter().map(String::as_str)).chain(roles.iter().copied()));
-        let mut values = m.attributes().values(&ids, &codes, store.store_id, Entity::Product).await?;
+        let codes = unique(
+            ALWAYS
+                .iter()
+                .copied()
+                .chain(parts.attributes.iter().map(String::as_str))
+                .chain(roles.iter().copied()),
+        );
+        let mut values = m
+            .attributes()
+            .values(&ids, &codes, store.store_id, Entity::Product)
+            .await?;
         let prices = m.prices().index(&ids, store).await?;
         let sql = "SELECT e.entity_id, e.sku, e.type_id FROM catalog_product_entity e
                    JOIN catalog_product_website w ON w.product_id = e.entity_id AND w.website_id = :website
                    WHERE e.entity_id IN :ids";
-        let rows = m.db.select(sql, args! {ids: &ids, website: store.website_id}).await?;
-        let rows: HashMap<i64, Row> = rows.into_iter().map(|row| (row.int("entity_id"), row)).collect();
+        let rows =
+            m.db.select(sql, args! {ids: &ids, website: store.website_id})
+                .await?;
+        let rows: HashMap<i64, Row> = rows
+            .into_iter()
+            .map(|row| (row.int("entity_id"), row))
+            .collect();
         let seen = |id: &i64| {
             let own = &values[id];
-            let visibility = own.get("visibility").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+            let visibility = own
+                .get("visibility")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0);
             rows.contains_key(id)
                 && prices.contains_key(id)
                 && own.get("status").map(String::as_str) == Some("1")
@@ -126,13 +176,28 @@ impl Products<'_> {
             return Ok(Vec::new());
         }
         let available = m.stock().available(&ids).await?;
-        let reviews = if parts.rating { m.reviews().summary(&ids, store).await? } else { HashMap::new() };
-        let mut tiers = if parts.tiers { m.prices().tiers(&ids, store).await? } else { HashMap::new() };
+        let reviews = if parts.rating {
+            m.reviews().summary(&ids, store).await?
+        } else {
+            HashMap::new()
+        };
+        let mut tiers = if parts.tiers {
+            m.prices().tiers(&ids, store).await?
+        } else {
+            HashMap::new()
+        };
         let mut products: Vec<Value> = ids
             .iter()
             .map(|id| {
                 let tiers = tiers.remove(id).unwrap_or_default();
-                product(&rows[id], values.remove(id).unwrap_or_default(), &prices[id], available.contains(id), tiers, reviews.get(id))
+                product(
+                    &rows[id],
+                    values.remove(id).unwrap_or_default(),
+                    &prices[id],
+                    available.contains(id),
+                    tiers,
+                    reviews.get(id),
+                )
             })
             .collect();
         self.add_ranges(&mut products, store, parts).await?;
@@ -143,7 +208,10 @@ impl Products<'_> {
             let mut galleries = m.images().galleries(&ids, store).await?;
             for one in &mut products {
                 let mut gallery = galleries.remove(&one.int("id")).unwrap_or_default();
-                for picture in gallery.iter_mut().filter(|picture| picture["label"].is_null()) {
+                for picture in gallery
+                    .iter_mut()
+                    .filter(|picture| picture["label"].is_null())
+                {
                     picture.insert("label".into(), one["name"].clone());
                 }
                 one["gallery"] = json!(gallery);
@@ -160,7 +228,10 @@ impl Products<'_> {
             let all = unique(own.values().flatten().copied());
             let loaded = m.categories().load(&all, store, 0, &[]).await?;
             for one in &mut products {
-                let some: Vec<&Value> = own[&one.int("id")].iter().filter_map(|id| loaded.get(id)).collect();
+                let some: Vec<&Value> = own[&one.int("id")]
+                    .iter()
+                    .filter_map(|id| loaded.get(id))
+                    .collect();
                 one["categories"] = json!(some);
             }
         }
@@ -170,7 +241,13 @@ impl Products<'_> {
     /// `price.min` and `price.max`: the cheapest and the dearest thing one can buy, `{regular, final}`
     async fn add_ranges(&self, products: &mut [Value], store: &Store, parts: &Parts) -> Result<()> {
         let m = self.0;
-        let of = |kind: &str| products.iter().filter(|one| one["type"] == kind).map(|one| one.int("id")).collect::<Vec<_>>();
+        let of = |kind: &str| {
+            products
+                .iter()
+                .filter(|one| one["type"] == kind)
+                .map(|one| one.int("id"))
+                .collect::<Vec<_>>()
+        };
         let (configurable, grouped) = (of("configurable"), of("grouped"));
         let mut offers = m.variants().offers(&configurable, store).await?;
         let groups = m.variants().groups(&grouped).await?;
@@ -201,23 +278,38 @@ impl Products<'_> {
             let price = one["price"].clone();
             let side = |name: &str| json!({"regular": price[name], "final": price[name]});
             let own = json!({"regular": price["regular"], "final": price["final"]});
-            let pair = |row: &Row| json!({"regular": row.real("price"), "final": row.real("final_price")});
+            let pair =
+                |row: &Row| json!({"regular": row.real("price"), "final": row.real("final_price")});
             let (low, high) = match one.text("type") {
                 "configurable" => {
-                    let some: Vec<&Row> = offers[&id].iter().filter(|offer| offer["in_stock"] == true).collect();
-                    let by_final = |one: &&&Row, other: &&&Row| one.real("final_price").total_cmp(&other.real("final_price"));
+                    let some: Vec<&Row> = offers[&id]
+                        .iter()
+                        .filter(|offer| offer["in_stock"] == true)
+                        .collect();
+                    let by_final = |one: &&&Row, other: &&&Row| {
+                        one.real("final_price")
+                            .total_cmp(&other.real("final_price"))
+                    };
                     // of equal prices the first is the lowest and the first is the highest, as in a list sorted once
-                    match (some.iter().min_by(by_final), some.iter().rev().max_by(by_final)) {
+                    match (
+                        some.iter().min_by(by_final),
+                        some.iter().rev().max_by(by_final),
+                    ) {
                         (Some(low), Some(high)) => (pair(low), pair(high)),
                         _ => (side("lowest"), side("highest")),
                     }
                 }
                 "grouped" => {
-                    let some: Vec<&Row> = groups[&id].iter().filter_map(|id| costs.get(id)).collect();
+                    let some: Vec<&Row> =
+                        groups[&id].iter().filter_map(|id| costs.get(id)).collect();
                     if some.is_empty() {
                         (own.clone(), own)
                     } else {
-                        let least = |name: &str| some.iter().map(|one| one.real(name)).fold(f64::INFINITY, f64::min);
+                        let least = |name: &str| {
+                            some.iter()
+                                .map(|one| one.real(name))
+                                .fold(f64::INFINITY, f64::min)
+                        };
                         let low = json!({"regular": least("price"), "final": least("final_price")});
                         (low.clone(), low)
                     }
@@ -233,9 +325,13 @@ impl Products<'_> {
         }
         if let (Some(inside), false) = (&parts.items, grouped.is_empty()) {
             let items = Box::pin(self.load_any(&in_groups, store, inside)).await?;
-            let items: HashMap<i64, Value> = items.into_iter().map(|one| (one.int("id"), one)).collect();
+            let items: HashMap<i64, Value> =
+                items.into_iter().map(|one| (one.int("id"), one)).collect();
             for one in products.iter_mut().filter(|one| one["type"] == "grouped") {
-                let some: Vec<&Value> = groups[&one.int("id")].iter().filter_map(|id| items.get(id)).collect();
+                let some: Vec<&Value> = groups[&one.int("id")]
+                    .iter()
+                    .filter_map(|id| items.get(id))
+                    .collect();
                 one["items"] = json!(some);
             }
         }
@@ -244,7 +340,10 @@ impl Products<'_> {
 
     /// related, upsell and crosssell together, with everything that any of them needs
     async fn add_linked(&self, products: &mut [Value], parts: &Parts, store: &Store) -> Result<()> {
-        let wanted: Vec<(&str, i64, &Parts)> = LINKS.iter().filter_map(|(part, kind)| Some((*part, *kind, parts.linked(part)?))).collect();
+        let wanted: Vec<(&str, i64, &Parts)> = LINKS
+            .iter()
+            .filter_map(|(part, kind)| Some((*part, *kind, parts.linked(part)?)))
+            .collect();
         let ids: Vec<i64> = products.iter().map(|one| one.int("id")).collect();
         let kinds: Vec<i64> = wanted.iter().map(|(_, kind, _)| *kind).collect();
         let rows = self
@@ -260,13 +359,26 @@ impl Products<'_> {
                 args! {ids: ids, types: kinds},
             )
             .await?;
-        let more = wanted.iter().fold(Parts::default(), |all, (_, _, inside)| all.merge(inside));
-        let linked = Box::pin(self.load(&rows.iter().map(|row| row.int("id")).collect::<Vec<_>>(), store, &more)).await?;
-        let linked: HashMap<i64, Value> = linked.into_iter().filter(|one| one["in_stock"] == true).map(|one| (one.int("id"), one)).collect();
+        let more = wanted
+            .iter()
+            .fold(Parts::default(), |all, (_, _, inside)| all.merge(inside));
+        let linked = Box::pin(self.load(
+            &rows.iter().map(|row| row.int("id")).collect::<Vec<_>>(),
+            store,
+            &more,
+        ))
+        .await?;
+        let linked: HashMap<i64, Value> = linked
+            .into_iter()
+            .filter(|one| one["in_stock"] == true)
+            .map(|one| (one.int("id"), one))
+            .collect();
         for one in products.iter_mut() {
             let id = one.int("id");
             for (part, kind, _) in &wanted {
-                let own = rows.iter().filter(|row| row.int("product_id") == id && row.int("type") == *kind);
+                let own = rows
+                    .iter()
+                    .filter(|row| row.int("product_id") == id && row.int("type") == *kind);
                 let some: Vec<&Value> = own.filter_map(|row| linked.get(&row.int("id"))).collect();
                 one[*part] = json!(some);
             }
@@ -275,8 +387,18 @@ impl Products<'_> {
     }
 }
 
-fn product(row: &Row, values: HashMap<String, String>, price: &Row, in_stock: bool, tiers: Vec<Row>, review: Option<&(f64, i64)>) -> Value {
-    let mut one: Map<String, Value> = values.into_iter().map(|(code, value)| (code, Value::String(value))).collect();
+fn product(
+    row: &Row,
+    values: HashMap<String, String>,
+    price: &Row,
+    in_stock: bool,
+    tiers: Vec<Row>,
+    review: Option<&(f64, i64)>,
+) -> Value {
+    let mut one: Map<String, Value> = values
+        .into_iter()
+        .map(|(code, value)| (code, Value::String(value)))
+        .collect();
     let name = one.get("name").and_then(Value::as_str).map(plain);
     one.insert("name".into(), name.map_or(Value::Null, Value::String));
     one.insert("id".into(), row.int("entity_id").into());
@@ -284,8 +406,14 @@ fn product(row: &Row, values: HashMap<String, String>, price: &Row, in_stock: bo
     one.insert("type".into(), row["type_id"].clone());
     one.insert("in_stock".into(), in_stock.into());
     one.insert("tiers".into(), json!(tiers));
-    one.insert("rating".into(), json!(review.map_or(0.0, |(rating, _)| *rating)));
-    one.insert("review_count".into(), json!(review.map_or(0, |(_, count)| *count)));
+    one.insert(
+        "rating".into(),
+        json!(review.map_or(0.0, |(rating, _)| *rating)),
+    );
+    one.insert(
+        "review_count".into(),
+        json!(review.map_or(0, |(_, count)| *count)),
+    );
     one.insert(
         "price".into(),
         json!({"regular": price.real("price"), "final": price.real("final_price"), "lowest": price.real("min_price"),

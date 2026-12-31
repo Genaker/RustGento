@@ -26,7 +26,10 @@ impl Prices<'_> {
                 args! {ids: ids, website: store.website_id, group: store.customer_group_id},
             )
             .await?;
-        Ok(rows.into_iter().map(|row| (row.int("entity_id"), row)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.int("entity_id"), row))
+            .collect())
     }
 
     /// id => the final price of today, only for products whose price in the index is not good any more.
@@ -38,9 +41,16 @@ impl Prices<'_> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let zone = self.0.stores().config_or("general/locale/timezone", store, "America/Los_Angeles").await?;
+        let zone = self
+            .0
+            .stores()
+            .config_or("general/locale/timezone", store, "America/Los_Angeles")
+            .await?;
         let zone: chrono_tz::Tz = zone.parse().unwrap_or(chrono_tz::America::Los_Angeles);
-        let today = chrono::Utc::now().with_timezone(&zone).date_naive().to_string();
+        let today = chrono::Utc::now()
+            .with_timezone(&zone)
+            .date_naive()
+            .to_string();
         // the date is made here, not by a visitor: as text in the SQL it is a date for both databases
         let sql = format!(
             "SELECT r.product_id AS id, p.price FROM catalogrule_product_price r
@@ -49,24 +59,49 @@ impl Prices<'_> {
              WHERE r.product_id IN :ids AND r.website_id = :website AND r.customer_group_id = :group
              GROUP BY r.product_id, p.price HAVING MAX(r.rule_date) < '{today}'"
         );
-        let rows = self.0.db.select(&sql, args! {ids: ids, website: store.website_id, group: store.customer_group_id}).await?;
+        let rows = self
+            .0
+            .db
+            .select(
+                &sql,
+                args! {ids: ids, website: store.website_id, group: store.customer_group_id},
+            )
+            .await?;
         if rows.is_empty() {
             return Ok(HashMap::new());
         }
         let old: Vec<i64> = rows.iter().map(|row| row.int("id")).collect();
         let codes = ["special_price", "special_from_date", "special_to_date"];
-        let values = self.0.attributes().values(&old, &codes, store.store_id, Entity::Product).await?;
+        let values = self
+            .0
+            .attributes()
+            .values(&old, &codes, store.store_id, Entity::Product)
+            .await?;
         let tiers = self.tiers(&old, store).await?;
         let mut found = HashMap::new();
         for row in &rows {
             let id = row.int("id");
             let own = &values[&id];
             let mut prices = vec![row.real("price")];
-            prices.extend(tiers.get(&id).into_iter().flatten().filter(|tier| tier.real("quantity") <= 1.0).map(|tier| tier.real("price")));
-            let day = |code: &str| own.get(code).map(|date| date.chars().take(10).collect::<String>());
+            prices.extend(
+                tiers
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|tier| tier.real("quantity") <= 1.0)
+                    .map(|tier| tier.real("price")),
+            );
+            let day = |code: &str| {
+                own.get(code)
+                    .map(|date| date.chars().take(10).collect::<String>())
+            };
             let begun = day("special_from_date").is_none_or(|from| from <= today);
             let lasts = day("special_to_date").is_none_or(|to| to >= today);
-            if let Some(special) = own.get("special_price").and_then(|price| price.parse::<f64>().ok()).filter(|_| begun && lasts) {
+            if let Some(special) = own
+                .get("special_price")
+                .and_then(|price| price.parse::<f64>().ok())
+                .filter(|_| begun && lasts)
+            {
                 prices.push(special);
             }
             found.insert(id, prices.into_iter().fold(f64::INFINITY, f64::min));
@@ -93,13 +128,23 @@ impl Prices<'_> {
             .await?;
         let mut found: HashMap<i64, Vec<Row>> = HashMap::new();
         for row in &rows {
-            let percent = row.opt_real("percentage_value").filter(|percent| *percent != 0.0);
-            let price = money(percent.map_or(row.real("value"), |percent| row.real("price") * (100.0 - percent) / 100.0));
+            let percent = row
+                .opt_real("percentage_value")
+                .filter(|percent| *percent != 0.0);
+            let price = money(percent.map_or(row.real("value"), |percent| {
+                row.real("price") * (100.0 - percent) / 100.0
+            }));
             let quantity = row.real("qty");
             let tiers = found.entry(row.int("entity_id")).or_default();
-            let tier: Row = serde_json::from_value(serde_json::json!({"quantity": quantity, "price": price, "percent": percent})).unwrap();
+            let tier: Row = serde_json::from_value(
+                serde_json::json!({"quantity": quantity, "price": price, "percent": percent}),
+            )
+            .unwrap();
             // one for the group and one for everybody: the lower one counts
-            match tiers.iter_mut().find(|known| known.real("quantity") == quantity) {
+            match tiers
+                .iter_mut()
+                .find(|known| known.real("quantity") == quantity)
+            {
                 Some(known) if price < known.real("price") => *known = tier,
                 Some(_) => {}
                 None => tiers.push(tier),
@@ -113,6 +158,14 @@ impl Prices<'_> {
 mod tests {
     #[test]
     fn money_is_rounded_half_up() {
-        assert_eq!((super::money(1.005), super::money(2.675), super::money(19.999), super::money(7.0)), (1.01, 2.68, 20.0, 7.0));
+        assert_eq!(
+            (
+                super::money(1.005),
+                super::money(2.675),
+                super::money(19.999),
+                super::money(7.0)
+            ),
+            (1.01, 2.68, 20.0, 7.0)
+        );
     }
 }
