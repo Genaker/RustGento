@@ -24,11 +24,22 @@ pub struct SearchServer<'a>(pub &'a Magento);
 
 impl SearchServer<'_> {
     /// A busy engine (429 or 503) is asked again, twice at most: it is busy for a moment, the page is not.
+    ///
+    /// The same question is answered from the memory while it is fresh: a
+    /// category page asks the same of the engine for every visitor.
     pub async fn ask(&self, store: &Store, body: &Value) -> Result<Value> {
         let url = self.address(store).await?;
+        let key = format!("search {url} {body}");
+        let answer = self.0.by_key(&key, self.ask_engine(url, body)).await?;
+        Ok((*answer).clone())
+    }
+
+    async fn ask_engine(&self, url: String, body: &Value) -> Result<Value> {
         let mut tries = 0;
         loop {
+            let started = std::time::Instant::now();
             let sent = self.0.http.post(&url).json(body).send().await;
+            database::Meter::add("search", &url, started);
             let answer = sent.map_err(|problem| {
                 let kind = if problem.is_timeout() {
                     "timeout"

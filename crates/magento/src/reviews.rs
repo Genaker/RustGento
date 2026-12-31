@@ -7,6 +7,12 @@ pub struct Reviews<'a>(pub &'a Magento);
 impl Reviews<'_> {
     /// id => (the rating in percent, the number of reviews)
     pub async fn summary(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, (f64, i64)>> {
+        let space = format!("review summary {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.summary_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn summary_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, (f64, i64)>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -32,6 +38,12 @@ impl Reviews<'_> {
 
     /// id => its approved reviews, the newest first: `[{nickname, title, text, created_at, rating}]`
     pub async fn of_products(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
+        let space = format!("reviews {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.of_products_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn of_products_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         let mut found: HashMap<i64, Vec<Row>> = ids.iter().map(|id| (*id, Vec::new())).collect();
         if ids.is_empty()
             || self

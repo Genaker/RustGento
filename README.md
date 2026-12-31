@@ -137,7 +137,7 @@ A shop of plain HTML pages on the root of the server: home page, categories with
 product pages (simple, configurable with swatches of options, grouped), CMS pages, `robots.txt` and `sitemap.xml`,
 cart with coupons, a checkout of two steps, login, registration and the customer's orders.
 
-- **The catalog comes from the database and from Magento's search index** (OpenSearch or Elasticsearch, as Magento
+- **The catalog comes from [memory](#the-catalog-in-memory), the database and Magento's search index** (OpenSearch or Elasticsearch, as Magento
   itself) through the `magento` library, a page takes a few queries and no PHP.
 - **Cart, checkout and account go through Magento's own GraphQL** (`MAGENTO_GRAPHQL_URL`), so prices, taxes, cart
   rules, stock and orders are Magento's, and the order appears in Magento's admin as any other. Without the address
@@ -159,30 +159,68 @@ MAGENTO_GRAPHQL_URL=https://shop.example/graphql MAGENTO_CRYPT_KEY=... STOREFRON
 
 The same page from Magento's own Luma theme (the open source build Mage-OS, on MySQL) and from RustGento. One Mac, the
 demo store with 2,046 products, Magento in production mode on php-fpm with opcache and 8 processes and without full
-page cache, RustGento as one release build and no page cache either. The time is the median of 11 requests. "Pages per
-second": how many pages the server sends in a second while 8 visitors ask at once.
+page cache, RustGento as one release build without a page cache, with [the catalog in memory](#the-catalog-in-memory).
+The time is the median of 11 requests. "Pages per second": how many pages the server sends in a second while 8 visitors
+ask at once.
 
 | MySQL 8.4 | Luma | RustGento | | Luma, pages per second | RustGento, pages per second | Luma HTML | RustGento HTML |
 |---|---|---|---|---|---|---|---|
-| Home page | 56 ms | 8 ms | 7x | 95/s | 454/s | 108 KB | 7 KB |
-| Category, 12 products and filters | 202 ms | 19 ms | 11x | 23/s | 185/s | 241 KB | 20 KB |
-| Category with a filter | 315 ms | 18 ms | 17x | 16/s | 179/s | 241 KB | 14 KB |
-| Configurable product | 135 ms | 26 ms | 5x | 37/s | 225/s | 105 KB | 13 KB |
-| Search | 221 ms | 19 ms | 12x | 18/s | 206/s | 184 KB | 17 KB |
-| CMS page | 53 ms | 2 ms | 26x | 102/s | 3,683/s | 35 KB | 3 KB |
+| Home page | 56 ms | 1 ms | 56x | 95/s | 3,335/s | 108 KB | 7 KB |
+| Category, 12 products and filters | 202 ms | 3 ms | 67x | 23/s | 864/s | 241 KB | 20 KB |
+| Category with a filter | 315 ms | 2 ms | 157x | 16/s | 1,328/s | 241 KB | 14 KB |
+| Configurable product | 135 ms | 2 ms | 67x | 37/s | 1,174/s | 105 KB | 13 KB |
+| Search | 221 ms | 3 ms | 74x | 18/s | 1,197/s | 184 KB | 17 KB |
+| CMS page | 53 ms | under 1 ms | | 102/s | 6,439/s | 35 KB | 3 KB |
 
 | RustGento on Postgres | | Pages per second |
 |---|---|---|
-| Home page | 7 ms | 483/s |
-| Category, 12 products and filters | 16 ms | 247/s |
-| Category with a filter | 13 ms | 290/s |
-| Configurable product | 31 ms | 287/s |
-| Search | 13 ms | 263/s |
-| CMS page | 2 ms | 3,465/s |
+| Home page | 1 ms | 3,337/s |
+| Category, 12 products and filters | 3 ms | 1,049/s |
+| Category with a filter | 2 ms | 1,401/s |
+| Configurable product | 2 ms | 1,235/s |
+| Search | 3 ms | 1,105/s |
+| CMS page | under 1 ms | 7,426/s |
 
-Most of a catalog page's time is the search engine and the database, not Rust: a category asks OpenSearch for the
-products and the filters and the database for what the cards show. A search engine that is busy for a moment (429 or
-503) is asked again, twice at most, before the page gives up.
+## The catalog in memory
+
+Rust is the application, the database gives persistence. What the `magento` library reads of a product or a category
+(all its attributes, prices of a customer group, stock, pictures, variants, links, reviews, addresses, the options of
+attributes) stays in the memory of the process, by id, as in a key-value store. A request takes from the memory what is
+there and asks the database, in one query for each kind of data, only for the ids that are not. Search and filters
+stay with OpenSearch; the same question to it is answered from the memory too. Cart, checkout and customers stay with
+Magento and are never kept.
+
+Where the time of one request goes, before and after (MySQL, the fifth request, milliseconds; in brackets the number
+of queries):
+
+| | Database before | Search before | Rust | Total before | Database now | Total now |
+|---|---|---|---|---|---|---|
+| Page: category with filters | 11.9 (14) | 12.1 | 3.1 | 27.2 | 0 | 3 |
+| Page: configurable product | 16.0 (35) | | 2.4 | 18.4 | 0 | 2.0 |
+| Page: simple product | 7.8 (23) | | 1.4 | 9.3 | 0 | 1.2 |
+| GraphQL: product by SKU, everything | 12.4 (28) | | 2.3 | 14.8 | 0.4 (1) | 2.7 |
+| GraphQL: 12 products of a category and filters | 9.7 (10) | 3.3 | 2.5 | 15.5 | 0 | 2.5 |
+| GraphQL: category tree | 4.2 (8) | | 2.0 | 6.1 | 0 | 1.7 |
+| GraphQL: `route` | 2.3 (6) | | 0.2 | 2.5 | 0 | 0.2 |
+
+No query was slow: each took 0.3 to 0.8 ms, but a product page sent 35 of them one after another. Rust itself was
+never the slow part.
+
+**The memory stays true to Magento** in two ways. Every few seconds one small query asks Magento whether a product, a
+category, a CMS page or block, a setting or an address was saved or an indexer has run, and then the memory starts
+again. And nothing is kept longer than `MAGENTO_MEMORY_SECONDS`: what changes without such a mark, as the stock after
+an order, is seen after that time at the latest (the cart and the order always go through Magento, which checks the
+stock itself).
+
+| Variable | Default | |
+|---|---|---|
+| `MAGENTO_MEMORY_SECONDS` | `60` | How long data stays in the memory; `0` switches the memory off, every request reads the database |
+| `MAGENTO_MEMORY_CHECK_SECONDS` | `5` | How often Magento is asked whether it has changed; `0` leaves the memory to its time alone |
+| `MAGENTO_MEMORY_WARM` | unset | `1` reads the whole catalog of the default store view into the memory at the start: the demo store's 2,046 products take 0.6 s and about 32 MB (the process grows from 9 MB to 41 MB) |
+
+`/graphql` and every page of the shop answer with a `Server-Timing` header: `sql`, `search`, `magento` and `rust` in
+milliseconds, with the number of queries. `RUSTGENTO_PROFILE=1` adds the header `x-rustgento-parts` with every query
+and its time.
 
 ## Configuration
 
@@ -342,6 +380,8 @@ comparison of both, with the same Magento demo store in each. The store can be d
 Magento's GraphQL and the storefront have their own tests on that demo store (`COMPARE_MYSQL_URL` and
 `COMPARE_POSTGRES_URL`, skipped without them): every query on both databases with the same answer, and the whole shop,
 from a category with filters to the number of the order, with a small Magento of the test in place of the real one.
+The memory has its own: what was read once is not read again, the answers are the same with and without it, a saved
+product empties it, and after the warm-up 300 products are loaded without one query.
 
 A second job on GitHub installs a real Magento 2.4.9 on the demo store (`tests/magento/install.sh`) and runs the same
 tests against it (`MAGENTO_GRAPHQL_URL`, `MAGENTO_CRYPT_KEY`): the answers of `/graphql` must be Magento's own, and a

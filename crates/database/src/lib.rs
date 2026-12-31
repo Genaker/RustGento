@@ -3,10 +3,12 @@
 //! placeholders, upserts, new ids, parameter types and column decoding. The
 //! other crates write SQL that is valid on both.
 
+mod meter;
 mod query;
 mod rows;
 mod types;
 
+pub use meter::{server_timing, Meter, Part};
 pub use query::{Query, Record, Values};
 pub use rows::{Arg, Fields, Row};
 pub use types::{Int, Param, Real, Scalar, Timestamp};
@@ -91,9 +93,12 @@ impl Db {
 
     /// Rows as JSON objects, of SQL with `:name` parameters (see [`args!`]).
     pub async fn select(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Vec<Row>, sqlx::Error> {
-        rows::bind_named(self.query(""), sql, args)?
+        let started = std::time::Instant::now();
+        let rows = rows::bind_named(self.query(""), sql, args)?
             .fetch_rows()
-            .await
+            .await;
+        Meter::add("sql", sql, started);
+        rows
     }
 
     /// The first row of [`Db::select`].

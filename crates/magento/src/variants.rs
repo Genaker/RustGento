@@ -8,6 +8,15 @@ pub struct Variants<'a>(pub &'a Magento);
 impl Variants<'_> {
     /// configurable id => `[{id, price, final_price, in_stock}]`: its variants that are switched on, from the price index
     pub async fn offers(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
+        let space = format!(
+            "{} {} {}",
+            "offers", store.website_id, store.customer_group_id
+        );
+        let load = |ids: Vec<i64>| async move { self.offers_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn offers_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         let mut found: HashMap<i64, Vec<Row>> = ids.iter().map(|id| (*id, Vec::new())).collect();
         if ids.is_empty() {
             return Ok(found);
@@ -33,6 +42,12 @@ impl Variants<'_> {
 
     /// configurable id => `[{attribute_id, code, label, position}]`, what the customer chooses
     pub async fn options(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Value>>> {
+        let space = format!("variant options {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.options_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn options_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Value>>> {
         let mut found: HashMap<i64, Vec<Value>> = ids.iter().map(|id| (*id, Vec::new())).collect();
         if ids.is_empty() {
             return Ok(found);
@@ -165,6 +180,12 @@ impl Variants<'_> {
 
     /// grouped id => the ids of its parts that can be bought, in the order of the admin
     pub async fn groups(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
+        let space = "groups".to_string();
+        let load = |ids: Vec<i64>| async move { self.groups_of(&ids).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn groups_of(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
         let mut found: HashMap<i64, Vec<i64>> = ids.iter().map(|id| (*id, Vec::new())).collect();
         if ids.is_empty() {
             return Ok(found);

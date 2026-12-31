@@ -97,15 +97,12 @@ impl Products<'_> {
     }
 
     pub async fn id_of(&self, sku: &str) -> Result<Option<i64>> {
-        let row = self
-            .0
-            .db
-            .one(
-                "SELECT entity_id FROM catalog_product_entity WHERE sku = :sku",
-                args! {sku: sku},
-            )
-            .await?;
-        Ok(row.map(|row| row.int("entity_id")))
+        let load = async {
+            let sql = "SELECT entity_id FROM catalog_product_entity WHERE sku = :sku";
+            let row = self.0.db.one(sql, args! {sku: sku}).await?;
+            Ok(row.map(|row| row.int("entity_id")))
+        };
+        Ok(*self.0.by_key(&format!("sku {sku}"), load).await?)
     }
 
     pub async fn get(&self, id: i64, store: &Store, parts: &Parts) -> Result<Option<Value>> {
@@ -153,13 +150,17 @@ impl Products<'_> {
         let sql = "SELECT e.entity_id, e.sku, e.type_id FROM catalog_product_entity e
                    JOIN catalog_product_website w ON w.product_id = e.entity_id AND w.website_id = :website
                    WHERE e.entity_id IN :ids";
-        let rows =
-            m.db.select(sql, args! {ids: &ids, website: store.website_id})
-                .await?;
-        let rows: HashMap<i64, Row> = rows
-            .into_iter()
-            .map(|row| (row.int("entity_id"), row))
-            .collect();
+        let load = |ids: Vec<i64>| async move {
+            let rows =
+                m.db.select(sql, args! {ids: ids, website: store.website_id})
+                    .await?;
+            Ok(rows
+                .into_iter()
+                .map(|row| (row.int("entity_id"), row))
+                .collect())
+        };
+        let space = format!("products of website {}", store.website_id);
+        let rows: HashMap<i64, Row> = m.by_ids(space, &ids, load).await?;
         let seen = |id: &i64| {
             let own = &values[id];
             let visibility = own
@@ -346,19 +347,34 @@ impl Products<'_> {
             .collect();
         let ids: Vec<i64> = products.iter().map(|one| one.int("id")).collect();
         let kinds: Vec<i64> = wanted.iter().map(|(_, kind, _)| *kind).collect();
-        let rows = self
-            .0
-            .db
-            .select(
-                "SELECT l.product_id, l.linked_product_id AS id, l.link_type_id AS type FROM catalog_product_link l
-                 LEFT JOIN catalog_product_link_attribute a ON a.link_type_id = l.link_type_id
-                   AND a.product_link_attribute_code = 'position'
-                 LEFT JOIN catalog_product_link_attribute_int p ON p.link_id = l.link_id
-                   AND p.product_link_attribute_id = a.product_link_attribute_id
-                 WHERE l.product_id IN :ids AND l.link_type_id IN :types ORDER BY p.value, l.link_id",
-                args! {ids: ids, types: kinds},
-            )
-            .await?;
+        let all: Vec<i64> = LINKS.iter().map(|(_, kind)| *kind).collect();
+        let load = |ids: Vec<i64>| async move {
+            let rows = self
+                .0
+                .db
+                .select(
+                    "SELECT l.product_id, l.linked_product_id AS id, l.link_type_id AS type FROM catalog_product_link l
+                     LEFT JOIN catalog_product_link_attribute a ON a.link_type_id = l.link_type_id
+                       AND a.product_link_attribute_code = 'position'
+                     LEFT JOIN catalog_product_link_attribute_int p ON p.link_id = l.link_id
+                       AND p.product_link_attribute_id = a.product_link_attribute_id
+                     WHERE l.product_id IN :ids AND l.link_type_id IN :types ORDER BY p.value, l.link_id",
+                    args! {ids: ids, types: all},
+                )
+                .await?;
+            let mut found: HashMap<i64, Vec<Row>> = HashMap::new();
+            for row in rows {
+                found.entry(row.int("product_id")).or_default().push(row);
+            }
+            Ok(found)
+        };
+        // the links of every kind are kept together, in the order of the admin for each product
+        let mut found = self.0.by_ids("links".to_string(), &ids, load).await?;
+        let rows: Vec<Row> = ids
+            .iter()
+            .flat_map(|id| found.remove(id).unwrap_or_default())
+            .filter(|row| kinds.contains(&row.int("type")))
+            .collect();
         let more = wanted
             .iter()
             .fold(Parts::default(), |all, (_, _, inside)| all.merge(inside));

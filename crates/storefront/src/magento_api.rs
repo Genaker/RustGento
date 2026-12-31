@@ -47,10 +47,10 @@ impl MagentoApi {
         if let Some(token) = &who.token {
             asked = asked.bearer_auth(token);
         }
-        let answered = asked
-            .send()
-            .await
-            .map_err(|problem| Problem::Down(problem.to_string()))?;
+        let started = std::time::Instant::now();
+        let answered = asked.send().await;
+        magento::Meter::add("magento", query, started);
+        let answered = answered.map_err(|problem| Problem::Down(problem.to_string()))?;
         let status = answered.status();
         let result: Value = answered
             .json()

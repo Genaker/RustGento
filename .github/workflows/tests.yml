@@ -85,6 +85,14 @@ jobs:
           COMPARE_IMPORT=1 cargo test --locked --test compare_databases writes_store -- --nocapture 2>&1 | tee -a compare.log
           # the first run leaves out only the import, which writes
           test "$(grep -c "skipped:" compare.log)" -eq 1
+      - name: The catalog in memory, both databases
+        env:
+          COMPARE_MYSQL_URL: mysql://magento:magento@127.0.0.1:3309/magento_compare
+          COMPARE_POSTGRES_URL: postgres://magento:magento@127.0.0.1:5435/magento_compare
+        run: |
+          cargo test --locked -p magento --test memory -- --nocapture 2>&1 | tee memory.log
+          ! grep "skipped:" memory.log
+          grep "test result: ok. 3 passed" memory.log
 
   # A real Magento on the demo store: RustGento has to answer what Magento answers, and to sell through it
   magento:

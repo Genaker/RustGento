@@ -20,6 +20,15 @@ pub struct Urls<'a>(pub &'a Magento);
 impl Urls<'_> {
     /// `None`: there is no such address.
     pub async fn find(&self, url: &str, store: &Store) -> Result<Option<Target>> {
+        let key = format!("url {} {url}", store.store_id);
+        let found = self
+            .0
+            .by_key(&key, self.find_in_database(url, store))
+            .await?;
+        Ok((*found).clone())
+    }
+
+    async fn find_in_database(&self, url: &str, store: &Store) -> Result<Option<Target>> {
         if url.contains("://") || url.starts_with("//") {
             return Err(Error::not_answered("absolute URL"));
         }
@@ -94,6 +103,12 @@ impl Urls<'_> {
 
     /// id => the address of a product, category or CMS page (`product`, `category`, `cms-page`)
     pub async fn of(&self, kind: &str, ids: &[i64], store: &Store) -> Result<HashMap<i64, String>> {
+        let space = format!("urls {kind} {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.of_ids(kind, &ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn of_ids(&self, kind: &str, ids: &[i64], store: &Store) -> Result<HashMap<i64, String>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }

@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
         rest_state.pool.clone(),
         magento::Options::from_env(),
     ));
+    memory(shop.clone());
     let graphql_router = magento_graphql::router(
         shop.clone(),
         magento_graphql::Options::from_env(),
@@ -69,10 +70,12 @@ async fn main() -> anyhow::Result<()> {
     // `/api` auth group. All these routers are already fully-stated
     // (`Router<()>`), so they merge cleanly despite coming from independent
     // crates with their own state types.
+    let shop_router = graphql_router
+        .merge(web_router)
+        .layer(axum::middleware::from_fn(timing));
     let app = api_rest::build_router(rest_state)
-        .merge(graphql_router)
         .merge(realtime_router)
-        .merge(web_router);
+        .merge(shop_router);
 
     let port = config::app_port();
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -82,4 +85,75 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+/// `Server-Timing` on `/graphql` and on the pages of the shop: how long the
+/// database, the search engine and Magento took, and Rust itself. With
+/// `RUSTGENTO_PROFILE=1` the header `x-rustgento-parts` lists every query.
+async fn timing(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    let (mut response, parts) = magento::Meter::of(next.run(request)).await;
+    let header = magento::server_timing(&parts, started.elapsed());
+    let headers = response.headers_mut();
+    if let Ok(value) = header.parse() {
+        headers.insert("server-timing", value);
+    }
+    if std::env::var("RUSTGENTO_PROFILE").is_ok_and(|on| on == "1") {
+        let list: Vec<String> = parts
+            .iter()
+            .map(|part| {
+                let ms = part.time.as_secs_f64() * 1000.0;
+                format!("{ms:.1} {} {}", part.kind, part.what)
+            })
+            .collect();
+        let list: String = list
+            .join(" | ")
+            .chars()
+            .filter(|sign| sign.is_ascii() && !sign.is_ascii_control())
+            .take(7000)
+            .collect();
+        if let Ok(value) = list.parse() {
+            headers.insert("x-rustgento-parts", value);
+        }
+    }
+    response
+}
+
+/// Keeps the catalog in the memory of the application true to Magento, and
+/// with `MAGENTO_MEMORY_WARM=1` reads the whole catalog into it at the start.
+/// `MAGENTO_MEMORY_CHECK_SECONDS` (5): how often Magento is asked whether it
+/// has changed; 0 leaves the memory to its time alone.
+fn memory(shop: Arc<magento::Magento>) {
+    if shop.memory().is_zero() {
+        return;
+    }
+    let number = |name: &str, or: u64| {
+        let value = std::env::var(name).ok();
+        value.and_then(|value| value.parse().ok()).unwrap_or(or)
+    };
+    let every = number("MAGENTO_MEMORY_CHECK_SECONDS", 5);
+    if every > 0 {
+        let shop = shop.clone();
+        tokio::spawn(async move { shop.watch(std::time::Duration::from_secs(every)).await });
+    }
+    if number("MAGENTO_MEMORY_WARM", 0) == 1 {
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let store = match shop.stores().get(None).await {
+                Ok(Some(store)) => store,
+                _ => return tracing::warn!("the memory is not filled: no default store view"),
+            };
+            match shop.warm(&store).await {
+                Ok(products) => tracing::info!(
+                    "{products} products are in the memory after {:.1} s, {} ids in all",
+                    started.elapsed().as_secs_f64(),
+                    shop.remembered()
+                ),
+                Err(problem) => tracing::warn!("the memory is not filled: {problem}"),
+            }
+        });
+    }
 }

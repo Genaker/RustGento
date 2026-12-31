@@ -32,6 +32,7 @@ pub use catalog_search::{CatalogSearch, Found, Search, SearchServer};
 pub use categories::Categories;
 pub use cms::Cms;
 pub use customers::Customers;
+pub use database::{server_timing, Meter, Part};
 pub use images::{Images, ROLES};
 pub use prices::{money, Prices};
 pub use products::{Parts, Products};
@@ -75,6 +76,9 @@ pub struct Options {
     pub opensearch_url: Option<String>,
     /// `crypt/key` of Magento's app/etc/env.php: with it the tokens of customers are checked.
     pub crypt_key: Option<String>,
+    /// For how many seconds what was read from the database stays in the memory of the application;
+    /// 0: nothing is kept, every request reads the database. Without a value: 60.
+    pub memory_seconds: Option<u64>,
 }
 
 impl Options {
@@ -86,6 +90,9 @@ impl Options {
             crypt_key: std::env::var("MAGENTO_CRYPT_KEY")
                 .ok()
                 .filter(|key| !key.is_empty()),
+            memory_seconds: std::env::var("MAGENTO_MEMORY_SECONDS")
+                .ok()
+                .and_then(|seconds| seconds.parse().ok()),
         }
     }
 }
@@ -95,6 +102,8 @@ pub struct Magento {
     pub options: Options,
     cache: cache::Cache,
     http: reqwest::Client,
+    /// The mark of Magento's data when the memory was last compared with it.
+    version: std::sync::Mutex<Option<String>>,
 }
 
 /// How long settings, stores and attributes are remembered.
@@ -109,6 +118,7 @@ impl Magento {
             db: db.into(),
             options,
             cache: cache::Cache::default(),
+            version: std::sync::Mutex::new(None),
             http: http.build().expect("an HTTP client"),
         }
     }
@@ -126,6 +136,138 @@ impl Magento {
     {
         self.cache.remember(key, time, make).await
     }
+    /// How long the data of products and categories stays in the memory.
+    pub fn memory(&self) -> Duration {
+        Duration::from_secs(self.options.memory_seconds.unwrap_or(60))
+    }
+
+    /// id => what `load` gives for it; only the ids that are not in the memory are loaded, in one call.
+    pub(crate) async fn by_ids<T, F, L>(
+        &self,
+        space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        T: Clone + Send + Sync + 'static,
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        self.cache.by_ids(&space, ids, self.memory(), load).await
+    }
+
+    /// What `load` gives for this key, from the memory when it is there.
+    pub(crate) async fn by_key<T, F>(&self, key: &str, load: F) -> Result<std::sync::Arc<T>>
+    where
+        T: Send + Sync + 'static,
+        F: std::future::Future<Output = Result<T>>,
+    {
+        self.cache.remember(key, self.memory(), load).await
+    }
+
+    /// A mark that is another one after Magento has saved a product, a category, a CMS page or block, a setting
+    /// or an address, and after its indexers have run. One small query.
+    pub async fn version(&self) -> Result<String> {
+        let text = self.text_type();
+        let latest = |column: &str, table: &str| {
+            format!("(SELECT CAST(MAX({column}) AS {text}) FROM {table})")
+        };
+        let sql = format!(
+            "SELECT {} AS products, {} AS categories, {} AS pages, {} AS blocks, {} AS settings, {} AS indexers,
+                    {} AS addresses, (SELECT CAST(SUM(version_id) AS {text}) FROM mview_state) AS changes",
+            latest("updated_at", "catalog_product_entity"),
+            latest("updated_at", "catalog_category_entity"),
+            latest("update_time", "cms_page"),
+            latest("update_time", "cms_block"),
+            latest("updated_at", "core_config_data"),
+            latest("updated", "indexer_state"),
+            latest("url_rewrite_id", "url_rewrite"),
+        );
+        let row = self.db.one(&sql, args! {}).await?.unwrap_or_default();
+        Ok(serde_json::Value::Object(row).to_string())
+    }
+
+    /// Compares the memory with Magento and empties it when Magento has changed since the last call.
+    /// `true`: it was emptied.
+    pub async fn refresh(&self) -> Result<bool> {
+        let now = self.version().await?;
+        let before = self.version.lock().unwrap().replace(now.clone());
+        let changed = before.is_some_and(|before| before != now);
+        if changed {
+            self.forget();
+        }
+        Ok(changed)
+    }
+
+    /// Keeps the memory true to Magento: [`Magento::refresh`] every `every`, for as long as the application runs.
+    pub async fn watch(&self, every: Duration) {
+        loop {
+            match self.refresh().await {
+                Ok(true) => tracing::info!("Magento has changed: the memory starts again"),
+                Ok(false) => {}
+                Err(problem) => {
+                    // what cannot be compared is not trusted
+                    tracing::warn!("the memory could not be compared with Magento: {problem}");
+                    self.forget();
+                }
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
+
+    /// Reads the whole catalog of a store view into the memory: every product with all that a page shows of it,
+    /// the categories and the addresses. Gives the number of products.
+    pub async fn warm(&self, store: &Store) -> Result<usize> {
+        let rows = self
+            .db
+            .select(
+                "SELECT product_id FROM catalog_product_website WHERE website_id = :website ORDER BY product_id",
+                args! {website: store.website_id},
+            )
+            .await?;
+        let ids: Vec<i64> = rows.iter().map(|row| row.int("product_id")).collect();
+        let card = || {
+            Some(Box::new(Parts {
+                rating: true,
+                ..Parts::default()
+            }))
+        };
+        let everything = Parts {
+            rating: true,
+            tiers: true,
+            gallery: true,
+            reviews: true,
+            categories: true,
+            variants: card(),
+            items: card(),
+            related: card(),
+            upsell: card(),
+            crosssell: card(),
+            ..Parts::default()
+        };
+        for some in ids.chunks(500) {
+            self.products().load_any(some, store, &everything).await?;
+            self.urls().of("product", some, store).await?;
+        }
+        let tree = self
+            .categories()
+            .load(&[store.root_category_id], store, 20, &[])
+            .await?;
+        let mut categories = Vec::new();
+        let mut open: Vec<&Value> = tree.values().collect();
+        while let Some(one) = open.pop() {
+            categories.push(one.int("id"));
+            open.extend(one["children"].as_array().into_iter().flatten());
+        }
+        self.urls().of("category", &categories, store).await?;
+        Ok(ids.len())
+    }
+
+    /// How many ids of products, categories and their parts are in the memory.
+    pub fn remembered(&self) -> usize {
+        self.cache.size()
+    }
+
     pub fn customers(&self) -> Customers<'_> {
         Customers(self)
     }

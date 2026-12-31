@@ -14,6 +14,15 @@ pub struct Prices<'a>(pub &'a Magento);
 impl Prices<'_> {
     /// id => `{entity_id, price, final_price, min_price, max_price}`
     pub async fn index(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Row>> {
+        let space = format!(
+            "{} {} {}",
+            "price index", store.website_id, store.customer_group_id
+        );
+        let load = |ids: Vec<i64>| async move { self.index_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn index_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Row>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -38,6 +47,15 @@ impl Prices<'_> {
     /// and tomorrow. When it did not run, the index still has the discount
     /// and Magento itself does not give it any more.
     pub async fn without_old_rules(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, f64>> {
+        let space = format!(
+            "{} {} {}",
+            "prices without old rules", store.website_id, store.customer_group_id
+        );
+        let load = |ids: Vec<i64>| async move { self.without_old_rules_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn without_old_rules_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, f64>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -111,6 +129,15 @@ impl Prices<'_> {
 
     /// id => `[{quantity, price, percent}]` from the smallest quantity; `percent` is null for a price in money
     pub async fn tiers(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
+        let space = format!(
+            "{} {} {}",
+            "tier prices", store.website_id, store.customer_group_id
+        );
+        let load = |ids: Vec<i64>| async move { self.tiers_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn tiers_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }

@@ -8,12 +8,15 @@ pub struct Cms<'a>(pub &'a Magento);
 impl Cms<'_> {
     /// An active page by its identifier; the one of the store view before the one for all.
     pub async fn page(&self, identifier: &str, store: &Store) -> Result<Option<Row>> {
-        self.one_page("p.identifier = :key", identifier.into(), store)
-            .await
+        let key = format!("cms page {} {identifier}", store.store_id);
+        let load = self.one_page("p.identifier = :key", identifier.into(), store);
+        Ok((*self.0.by_key(&key, load).await?).clone())
     }
 
     pub async fn page_by_id(&self, id: i64, store: &Store) -> Result<Option<Row>> {
-        self.one_page("p.page_id = :key", id.into(), store).await
+        let key = format!("cms page id {} {id}", store.store_id);
+        let load = self.one_page("p.page_id = :key", id.into(), store);
+        Ok((*self.0.by_key(&key, load).await?).clone())
     }
 
     async fn one_page(&self, by: &str, key: Arg, store: &Store) -> Result<Option<Row>> {

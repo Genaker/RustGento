@@ -29,15 +29,17 @@ impl Stock<'_> {
         if ids.is_empty() {
             return Ok(HashSet::new());
         }
-        let sql = "SELECT product_id FROM cataloginventory_stock_status WHERE product_id IN :ids AND stock_status = 1";
-        Ok(self
-            .0
-            .db
-            .select(sql, args! {ids: ids})
-            .await?
-            .iter()
-            .map(|row| row.int("product_id"))
-            .collect())
+        let load = |ids: Vec<i64>| async move {
+            let sql = "SELECT product_id FROM cataloginventory_stock_status WHERE product_id IN :ids AND stock_status = 1";
+            let rows = self.0.db.select(sql, args! {ids: ids}).await?;
+            Ok(rows
+                .iter()
+                .map(|row| (row.int("product_id"), true))
+                .collect())
+        };
+        let found: std::collections::HashMap<i64, bool> =
+            self.0.by_ids("in stock".to_string(), ids, load).await?;
+        Ok(found.into_keys().collect())
     }
 
     pub async fn shows_sold_out(&self, store: &Store) -> Result<bool> {

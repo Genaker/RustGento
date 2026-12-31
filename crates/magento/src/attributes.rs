@@ -91,6 +91,40 @@ impl Attributes<'_> {
         store_id: i64,
         entity: Entity,
     ) -> Result<Values> {
+        if self.0.memory().is_zero() {
+            return self.values_of(ids, codes, store_id, entity).await;
+        }
+        // the memory keeps every attribute of a product or a category together: whatever is asked later is there
+        let space = format!("values {} {store_id}", entity.table());
+        let load = |ids: Vec<i64>| async move {
+            let known = self.all(entity).await?;
+            let all: Vec<&str> = known.iter().map(|one| one.code.as_str()).collect();
+            let values = self.values_of(&ids, &all, store_id, entity).await?;
+            Ok(values
+                .into_iter()
+                .map(|(id, values)| (id, Arc::new(values)))
+                .collect())
+        };
+        let kept: HashMap<i64, Arc<HashMap<String, String>>> =
+            self.0.by_ids(space, ids, load).await?;
+        Ok(kept
+            .into_iter()
+            .map(|(id, values)| {
+                let asked = codes
+                    .iter()
+                    .filter_map(|code| Some((code.to_string(), values.get(*code)?.clone())));
+                (id, asked.collect())
+            })
+            .collect())
+    }
+
+    async fn values_of(
+        &self,
+        ids: &[i64],
+        codes: &[&str],
+        store_id: i64,
+        entity: Entity,
+    ) -> Result<Values> {
         let mut found: Values = ids.iter().map(|id| (*id, HashMap::new())).collect();
         let known = self.all(entity).await?;
         let mut tables: BTreeMap<&str, Vec<&Attribute>> = BTreeMap::new();
@@ -171,6 +205,21 @@ impl Attributes<'_> {
 
     /// The options `{id, attribute_id, label, sort_order, swatch_type, swatch}` in the order of the admin.
     pub async fn options(&self, attribute_ids: &[i64], store_id: i64) -> Result<Vec<Row>> {
+        let load = |ids: Vec<i64>| async move {
+            let mut found: HashMap<i64, Vec<Row>> = HashMap::new();
+            for row in self.options_of(&ids, store_id).await? {
+                found.entry(row.int("attribute_id")).or_default().push(row);
+            }
+            Ok(found)
+        };
+        let space = format!("options {store_id}");
+        let found = self.0.by_ids(space, attribute_ids, load).await?;
+        let mut rows: Vec<Row> = found.into_values().flatten().collect();
+        rows.sort_by_key(|row| (row.int("sort_order"), row.int("id")));
+        Ok(rows)
+    }
+
+    async fn options_of(&self, attribute_ids: &[i64], store_id: i64) -> Result<Vec<Row>> {
         if attribute_ids.is_empty() {
             return Ok(Vec::new());
         }

@@ -132,18 +132,35 @@ impl Categories<'_> {
         Ok(())
     }
 
-    async fn rows(&self, ids: &[i64], column: &str) -> Result<Vec<Row>> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let sql = format!(
-            "SELECT entity_id, parent_id, path, level, position FROM catalog_category_entity WHERE {column} IN :ids ORDER BY position, entity_id"
-        );
-        Ok(self.0.db.select(&sql, args! {ids: ids}).await?)
+    /// The categories with these ids (`column`: `entity_id`) or under them (`parent_id`), in the order of the admin.
+    async fn rows(&self, ids: &[i64], column: &'static str) -> Result<Vec<Row>> {
+        let load = |ids: Vec<i64>| async move {
+            let sql = format!(
+                "SELECT entity_id, parent_id, path, level, position FROM catalog_category_entity WHERE {column} IN :ids"
+            );
+            let mut found: HashMap<i64, Vec<Row>> = HashMap::new();
+            for row in self.0.db.select(&sql, args! {ids: ids}).await? {
+                found.entry(row.int(column)).or_default().push(row);
+            }
+            Ok(found)
+        };
+        let found = self
+            .0
+            .by_ids(format!("categories by {column}"), ids, load)
+            .await?;
+        let mut rows: Vec<Row> = found.into_values().flatten().collect();
+        rows.sort_by_key(|row| (row.int("position"), row.int("entity_id")));
+        Ok(rows)
     }
 
     /// id => how many products a visitor sees in it
     pub async fn product_counts(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, i64>> {
+        let space = format!("category counts {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.product_counts_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn product_counts_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, i64>> {
         let mut found: HashMap<i64, i64> = ids.iter().map(|id| (*id, 0)).collect();
         if ids.is_empty() {
             return Ok(found);
@@ -171,6 +188,12 @@ impl Categories<'_> {
 
     /// product id => the ids of its categories
     pub async fn of_products(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<i64>>> {
+        let space = format!("categories of products {}", store.store_id);
+        let load = |ids: Vec<i64>| async move { self.of_products_of(&ids, store).await };
+        self.0.by_ids(space, ids, load).await
+    }
+
+    async fn of_products_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<i64>>> {
         let mut found: HashMap<i64, Vec<i64>> = ids.iter().map(|id| (*id, Vec::new())).collect();
         if ids.is_empty() {
             return Ok(found);
