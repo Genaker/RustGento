@@ -19,6 +19,7 @@ members = [
     "crates/web",
     "crates/magento",
     "crates/magento-graphql",
+    "crates/storefront",
 ]
 
 [workspace.package]
@@ -44,6 +45,7 @@ repository = { path = "crates/repository" }
 import = { path = "crates/import" }
 magento = { path = "crates/magento" }
 magento-graphql = { path = "crates/magento-graphql" }
+storefront = { path = "crates/storefront" }
 
 [[bin]]
 name = "gogento-import"
@@ -72,6 +74,7 @@ api-rest = { path = "crates/api-rest" }
 api-graphql = { path = "crates/api-graphql" }
 magento.workspace = true
 magento-graphql.workspace = true
+storefront.workspace = true
 api-realtime = { path = "crates/api-realtime" }
 web = { path = "crates/web" }
 axum = "0.8"

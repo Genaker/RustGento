@@ -113,6 +113,19 @@ impl Magento {
         }
     }
 
+    /// What `make` gave for this key during the last `time`: for what is the same for every visitor.
+    pub async fn remember<T, F>(
+        &self,
+        key: &str,
+        time: Duration,
+        make: F,
+    ) -> Result<std::sync::Arc<T>>
+    where
+        T: Send + Sync + 'static,
+        F: std::future::Future<Output = Result<T>>,
+    {
+        self.cache.remember(key, time, make).await
+    }
     pub fn customers(&self) -> Customers<'_> {
         Customers(self)
     }

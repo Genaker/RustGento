@@ -1,0 +1,25 @@
+[package]
+name = "storefront"
+version = "0.1.0"
+edition = "2021"
+description = "A shop on Magento's data: the catalog from the database, carts and orders by Magento itself"
+
+[dependencies]
+magento.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+axum = "0.8"
+minijinja = { version = "2", features = ["json", "loader"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+regex = "1"
+html-escape = "0.2"
+percent-encoding = "2"
+sha2 = "0.10"
+futures = "0.3"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
