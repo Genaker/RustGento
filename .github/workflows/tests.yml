@@ -159,6 +159,15 @@ jobs:
             $psql -c "DELETE FROM core_config_data WHERE path = '$path'"
             [ -z "$value" ] || $psql -c "INSERT INTO core_config_data (scope, scope_id, path, value) VALUES ('default', 0, '$path', '$value')"
           done
+      # Magento's reindex has written today's prices of the catalog price rules into MySQL: the Postgres copy gets the same rows
+      - name: The Postgres store has the same prices of catalog rules
+        run: |
+          columns="rule_product_price_id, rule_date, customer_group_id, product_id, rule_price, website_id, latest_start_date, earliest_end_date"
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot -N -B $DB_NAME -e "SELECT $columns FROM catalogrule_product_price" > /tmp/rule-prices.tsv
+          wc -l < /tmp/rule-prices.tsv
+          psql="docker exec -i ${{ job.services.postgres.id }} psql -q -v ON_ERROR_STOP=1 -U magento $DB_NAME"
+          $psql -c "DELETE FROM catalogrule_product_price"
+          $psql -c "COPY catalogrule_product_price ($columns) FROM STDIN WITH (NULL 'NULL')" < /tmp/rule-prices.tsv
       - name: Start Magento
         run: |
           (cd $MAGENTO_DIR && PHP_CLI_SERVER_WORKERS=4 nohup php -S 127.0.0.1:8080 -t pub phpserver/router.php > /tmp/php.log 2>&1 &)
