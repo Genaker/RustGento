@@ -11,7 +11,15 @@ async fn all_flat_products(ctx: &Context<'_>) -> Result<Vec<serde_json::Value>> 
     let gql = ctx.data::<GraphQLContext>()?;
     let store_id = ctx.data::<StoreId>().map(|s| s.0).unwrap_or(0);
     let force_bypass = !gql.product_flat_cache_enabled;
-    let flat = product_db::fetch_flat_list(&gql.pool, &gql.product_cache, &gql.product_code_map, store_id, 0, force_bypass).await?;
+    let flat = product_db::fetch_flat_list(
+        &gql.pool,
+        &gql.product_cache,
+        &gql.product_code_map,
+        store_id,
+        0,
+        force_bypass,
+    )
+    .await?;
     Ok(flat)
 }
 
@@ -34,32 +42,55 @@ impl Query {
         let mut flat = all_flat_products(ctx).await?;
 
         if let Some(skus) = &skus {
-            flat.retain(|p| p.get("sku").and_then(|v| v.as_str()).map(|s| skus.iter().any(|w| w == s)).unwrap_or(false));
+            flat.retain(|p| {
+                p.get("sku")
+                    .and_then(|v| v.as_str())
+                    .map(|s| skus.iter().any(|w| w == s))
+                    .unwrap_or(false)
+            });
         }
         if let Some(category_id) = &category_id {
             let Ok(cat_id) = category_id.parse::<u64>() else {
                 return Err("invalid categoryId".into());
             };
-            flat.retain(|p| p.get("category_ids").and_then(|v| v.as_array()).map(|ids| ids.iter().any(|id| id.as_u64() == Some(cat_id))).unwrap_or(false));
+            flat.retain(|p| {
+                p.get("category_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|ids| ids.iter().any(|id| id.as_u64() == Some(cat_id)))
+                    .unwrap_or(false)
+            });
         }
 
         let page = paginate(flat.len(), page_size, current_page);
-        let items = flat[page.start..page.end].iter().map(Product::from_flat).collect();
+        let items = flat[page.start..page.end]
+            .iter()
+            .map(Product::from_flat)
+            .collect();
 
         Ok(ProductSearchResult {
             items,
             total_count: flat.len() as i32,
-            page_info: PageInfo { page_size, current_page, total_pages: page.total_pages },
+            page_info: PageInfo {
+                page_size,
+                current_page,
+                total_pages: page.total_pages,
+            },
         })
     }
 
     /// Scans the full flat-product set for a matching `sku` or `url_key` --
     /// matches Go's own approach (no targeted single-column DB lookup here).
-    async fn product(&self, ctx: &Context<'_>, sku: Option<String>, url_key: Option<String>) -> Result<Option<Product>> {
+    async fn product(
+        &self,
+        ctx: &Context<'_>,
+        sku: Option<String>,
+        url_key: Option<String>,
+    ) -> Result<Option<Product>> {
         let flat = all_flat_products(ctx).await?;
         let found = flat.iter().find(|p| {
             (sku.is_some() && p.get("sku").and_then(|v| v.as_str()) == sku.as_deref())
-                || (url_key.is_some() && p.get("url_key").and_then(|v| v.as_str()) == url_key.as_deref())
+                || (url_key.is_some()
+                    && p.get("url_key").and_then(|v| v.as_str()) == url_key.as_deref())
         });
         Ok(found.map(Product::from_flat))
     }
@@ -67,15 +98,30 @@ impl Query {
     async fn categories(&self, ctx: &Context<'_>) -> Result<Vec<Category>> {
         let gql = ctx.data::<GraphQLContext>()?;
         let store_id = ctx.data::<StoreId>().map(|s| s.0).unwrap_or(0);
-        let flat = category_db::fetch_flat_list(&gql.pool, &gql.category_cache, &gql.category_meta, store_id).await?;
+        let flat = category_db::fetch_flat_list(
+            &gql.pool,
+            &gql.category_cache,
+            &gql.category_meta,
+            store_id,
+        )
+        .await?;
         Ok(flat.iter().map(Category::from_flat).collect())
     }
 
     async fn category(&self, ctx: &Context<'_>, id: String) -> Result<Option<Category>> {
         let gql = ctx.data::<GraphQLContext>()?;
         let store_id = ctx.data::<StoreId>().map(|s| s.0).unwrap_or(0);
-        let Ok(id) = id.parse::<u64>() else { return Ok(None) };
-        let flat = category_db::fetch_flat_by_id(&gql.pool, &gql.category_cache, &gql.category_meta, store_id, id).await?;
+        let Ok(id) = id.parse::<u64>() else {
+            return Ok(None);
+        };
+        let flat = category_db::fetch_flat_by_id(
+            &gql.pool,
+            &gql.category_cache,
+            &gql.category_meta,
+            store_id,
+            id,
+        )
+        .await?;
         Ok(flat.map(|f| Category::from_flat(&f)))
     }
 
@@ -86,10 +132,20 @@ impl Query {
     }
 
     /// Magento/Venia `GetCategories`-compatible query.
-    async fn magento_categories(&self, ctx: &Context<'_>, filters: Option<CategoryFilterInput>) -> Result<CategoryResult> {
+    async fn magento_categories(
+        &self,
+        ctx: &Context<'_>,
+        filters: Option<CategoryFilterInput>,
+    ) -> Result<CategoryResult> {
         let gql = ctx.data::<GraphQLContext>()?;
         let store_id = ctx.data::<StoreId>().map(|s| s.0).unwrap_or(0);
-        let flat = category_db::fetch_flat_list(&gql.pool, &gql.category_cache, &gql.category_meta, store_id).await?;
+        let flat = category_db::fetch_flat_list(
+            &gql.pool,
+            &gql.category_cache,
+            &gql.category_meta,
+            store_id,
+        )
+        .await?;
 
         let matches_filter = |entity_id: u64, filter: &CategoryFilterEqualTypeInput| -> bool {
             if let Some(eq) = &filter.eq {
@@ -105,7 +161,9 @@ impl Query {
             .iter()
             .filter(|c| {
                 let Some(filters) = &filters else { return true };
-                let Some(cat_filter) = &filters.category_uid else { return true };
+                let Some(cat_filter) = &filters.category_uid else {
+                    return true;
+                };
                 let entity_id = c.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 matches_filter(entity_id, cat_filter)
             })
@@ -149,9 +207,18 @@ impl Query {
         }
 
         let page = paginate(flat.len(), page_size, current_page);
-        let items = flat[page.start..page.end].iter().map(MagentoProduct::from_flat).collect();
+        let items = flat[page.start..page.end]
+            .iter()
+            .map(MagentoProduct::from_flat)
+            .collect();
 
-        Ok(Products { items, total_count: flat.len() as i32, page_info: SearchResultPageInfo { total_pages: page.total_pages } })
+        Ok(Products {
+            items,
+            total_count: flat.len() as i32,
+            page_info: SearchResultPageInfo {
+                total_pages: page.total_pages,
+            },
+        })
     }
 
     /// Elasticsearch-backed full-text search -- an explicit non-goal for
@@ -166,7 +233,15 @@ impl Query {
         _category_id: Option<String>,
     ) -> Result<ProductSearchResult> {
         let page = paginate(0, page_size, current_page);
-        Ok(ProductSearchResult { items: Vec::new(), total_count: 0, page_info: PageInfo { page_size, current_page, total_pages: page.total_pages } })
+        Ok(ProductSearchResult {
+            items: Vec::new(),
+            total_count: 0,
+            page_info: PageInfo {
+                page_size,
+                current_page,
+                total_pages: page.total_pages,
+            },
+        })
     }
 
     /// Calls a registered extension by name -- the runtime extension
@@ -184,7 +259,9 @@ mod tests {
 
     #[tokio::test]
     async fn products_query_paginates_and_reports_total_count() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let res = schema.execute("query { products(pageSize: 2, currentPage: 1) { total_count page_info { page_size current_page total_pages } items { entity_id sku } } }").await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
@@ -195,7 +272,9 @@ mod tests {
 
     #[tokio::test]
     async fn products_query_filters_by_sku() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let res = schema
             .execute(r#"query { products(pageSize: 20, currentPage: 1, skus: ["SAMPLE-SKU-0000"]) { total_count items { sku } } }"#)
             .await;
@@ -207,15 +286,26 @@ mod tests {
 
     #[tokio::test]
     async fn products_query_rejects_invalid_category_id() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute(r#"query { products(categoryId: "not-a-number") { total_count } }"#).await;
-        assert!(!res.errors.is_empty(), "an invalid categoryId must produce a GraphQL error, not a silent empty result");
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute(r#"query { products(categoryId: "not-a-number") { total_count } }"#)
+            .await;
+        assert!(
+            !res.errors.is_empty(),
+            "an invalid categoryId must produce a GraphQL error, not a silent empty result"
+        );
     }
 
     #[tokio::test]
     async fn product_query_finds_by_sku() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute(r#"query { product(sku: "SAMPLE-SKU-0000") { entity_id sku } }"#).await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute(r#"query { product(sku: "SAMPLE-SKU-0000") { entity_id sku } }"#)
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
         assert_eq!(json["product"]["sku"], "SAMPLE-SKU-0000");
@@ -223,8 +313,12 @@ mod tests {
 
     #[tokio::test]
     async fn product_query_returns_null_for_unknown_sku() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute(r#"query { product(sku: "DEFINITELY-NOT-A-REAL-SKU") { sku } }"#).await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute(r#"query { product(sku: "DEFINITELY-NOT-A-REAL-SKU") { sku } }"#)
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
         assert!(json["product"].is_null());
@@ -232,8 +326,12 @@ mod tests {
 
     #[tokio::test]
     async fn categories_query_returns_seeded_categories() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute("query { categories { entity_id path level } }").await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute("query { categories { entity_id path level } }")
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
         assert!(!json["categories"].as_array().unwrap().is_empty());
@@ -241,23 +339,41 @@ mod tests {
 
     #[tokio::test]
     async fn category_query_finds_by_id_and_returns_null_for_unknown() {
-        let Some(schema) = test_schema().await else { return };
-        let found = schema.execute(r#"query { category(id: "1") { entity_id } }"#).await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let found = schema
+            .execute(r#"query { category(id: "1") { entity_id } }"#)
+            .await;
         assert!(found.errors.is_empty(), "errors: {:?}", found.errors);
-        assert_eq!(serde_json::to_value(&found.data).unwrap()["category"]["entity_id"], "1");
+        assert_eq!(
+            serde_json::to_value(&found.data).unwrap()["category"]["entity_id"],
+            "1"
+        );
 
-        let missing = schema.execute(r#"query { category(id: "999999999") { entity_id } }"#).await;
+        let missing = schema
+            .execute(r#"query { category(id: "999999999") { entity_id } }"#)
+            .await;
         assert!(serde_json::to_value(&missing.data).unwrap()["category"].is_null());
 
-        let invalid = schema.execute(r#"query { category(id: "not-a-number") { entity_id } }"#).await;
-        assert!(invalid.errors.is_empty(), "a non-numeric id should resolve to null, not a GraphQL error");
+        let invalid = schema
+            .execute(r#"query { category(id: "not-a-number") { entity_id } }"#)
+            .await;
+        assert!(
+            invalid.errors.is_empty(),
+            "a non-numeric id should resolve to null, not a GraphQL error"
+        );
         assert!(serde_json::to_value(&invalid.data).unwrap()["category"].is_null());
     }
 
     #[tokio::test]
     async fn category_tree_query_returns_a_rooted_hierarchy() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute("query { categoryTree { entity_id parent_id children { entity_id } } }").await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute("query { categoryTree { entity_id parent_id children { entity_id } } }")
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
         assert!(!json["categoryTree"].as_array().unwrap().is_empty());
@@ -265,7 +381,9 @@ mod tests {
 
     #[tokio::test]
     async fn magento_categories_query_filters_by_uid_eq() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let uid = crate::uid::encode(1);
         let res = schema.execute(format!(r#"query {{ magentoCategories(filters: {{ category_uid: {{ eq: "{uid}" }} }}) {{ items {{ uid }} }} }}"#)).await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
@@ -277,25 +395,39 @@ mod tests {
 
     #[tokio::test]
     async fn magento_categories_query_returns_all_without_a_filter() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute("query { magentoCategories { items { uid } } }").await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute("query { magentoCategories { items { uid } } }")
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
-        assert!(!json["magentoCategories"]["items"].as_array().unwrap().is_empty());
+        assert!(!json["magentoCategories"]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
     async fn magento_products_query_paginates() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let res = schema.execute("query { magentoProducts(pageSize: 2, currentPage: 1) { total_count items { uid sku } } }").await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
-        assert_eq!(json["magentoProducts"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            json["magentoProducts"]["items"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[tokio::test]
     async fn magento_products_query_filters_by_category_uid() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         // Seed data links products to category entity_id=2.
         let uid = crate::uid::encode(2);
         let res = schema
@@ -305,12 +437,17 @@ mod tests {
             .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
-        assert!(json["magentoProducts"]["total_count"].as_i64().unwrap() > 0, "seed data links products to category 2");
+        assert!(
+            json["magentoProducts"]["total_count"].as_i64().unwrap() > 0,
+            "seed data links products to category 2"
+        );
     }
 
     #[tokio::test]
     async fn magento_products_query_filter_excludes_products_in_other_categories() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let uid = crate::uid::encode(999_999_999); // no products linked to a nonexistent category
         let res = schema.execute(format!(r#"query {{ magentoProducts(filter: {{ category_uid: {{ eq: "{uid}" }} }}) {{ total_count }} }}"#)).await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
@@ -320,7 +457,9 @@ mod tests {
 
     #[tokio::test]
     async fn search_query_always_returns_an_empty_stub_result() {
-        let Some(schema) = test_schema().await else { return };
+        let Some(schema) = test_schema().await else {
+            return;
+        };
         let res = schema.execute(r#"query { search(query: "anything", pageSize: 5, currentPage: 1) { total_count page_info { total_pages } items { sku } } }"#).await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         let json = serde_json::to_value(&res.data).unwrap();
@@ -330,8 +469,12 @@ mod tests {
 
     #[tokio::test]
     async fn extension_query_always_returns_null() {
-        let Some(schema) = test_schema().await else { return };
-        let res = schema.execute(r#"query { _extension(name: "ping", args: "{}") }"#).await;
+        let Some(schema) = test_schema().await else {
+            return;
+        };
+        let res = schema
+            .execute(r#"query { _extension(name: "ping", args: "{}") }"#)
+            .await;
         assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
         assert!(serde_json::to_value(&res.data).unwrap()["_extension"].is_null());
     }

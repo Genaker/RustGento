@@ -22,7 +22,13 @@ impl AttributesByCode {
         let mut map = HashMap::with_capacity(attrs.len());
         for a in attrs {
             if let Some(backend_type) = BackendType::parse(&a.backend_type) {
-                map.insert(a.attribute_code.clone(), AttributeMeta { id: a.attribute_id, backend_type });
+                map.insert(
+                    a.attribute_code.clone(),
+                    AttributeMeta {
+                        id: a.attribute_id,
+                        backend_type,
+                    },
+                );
             }
         }
         AttributesByCode(map)
@@ -69,9 +75,22 @@ mod tests {
 
     #[test]
     fn builds_lookup_by_attribute_code() {
-        let attrs = AttributesByCode::build(&[attr(100, "name", "varchar"), attr(200, "price", "decimal")]);
-        assert_eq!(attrs.get("name"), Some(&AttributeMeta { id: 100, backend_type: BackendType::Varchar }));
-        assert_eq!(attrs.get("price"), Some(&AttributeMeta { id: 200, backend_type: BackendType::Decimal }));
+        let attrs =
+            AttributesByCode::build(&[attr(100, "name", "varchar"), attr(200, "price", "decimal")]);
+        assert_eq!(
+            attrs.get("name"),
+            Some(&AttributeMeta {
+                id: 100,
+                backend_type: BackendType::Varchar
+            })
+        );
+        assert_eq!(
+            attrs.get("price"),
+            Some(&AttributeMeta {
+                id: 200,
+                backend_type: BackendType::Decimal
+            })
+        );
         assert_eq!(attrs.len(), 2);
     }
 

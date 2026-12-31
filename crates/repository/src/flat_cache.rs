@@ -100,9 +100,17 @@ mod tests {
     fn bypass_true_never_reads_or_writes() {
         let cache = FlatCache::new();
         cache.put(false, 1, 42, json!({"sku": "A"}));
-        assert_eq!(cache.get(true, 1, 42), None, "bypass must ignore existing entries");
+        assert_eq!(
+            cache.get(true, 1, 42),
+            None,
+            "bypass must ignore existing entries"
+        );
         cache.put(true, 1, 99, json!({"sku": "B"}));
-        assert_eq!(cache.get(false, 1, 99), None, "bypass=true put must not populate the cache");
+        assert_eq!(
+            cache.get(false, 1, 99),
+            None,
+            "bypass=true put must not populate the cache"
+        );
     }
 
     #[test]

@@ -54,7 +54,10 @@ async fn price_only(State(state): State<RealtimeState>, Query(q): Query<SkuQuery
 
 async fn stock_only(State(state): State<RealtimeState>, Query(q): Query<SkuQuery>) -> Response {
     match stock::stock_by_sku(&state.pool, &q.sku).await {
-        Ok(Some(s)) => Json(json!({ "sku": q.sku, "qty": s.qty, "is_in_stock": s.is_in_stock == 1 })).into_response(),
+        Ok(Some(s)) => {
+            Json(json!({ "sku": q.sku, "qty": s.qty, "is_in_stock": s.is_in_stock == 1 }))
+                .into_response()
+        }
         Ok(None) => error(StatusCode::NOT_FOUND, "sku not found"),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -76,17 +79,25 @@ struct PriceInventoryQuery {
 /// The combined, HMAC-gated endpoint: verifies `X-Customer-Sig` against
 /// `X-Customer-ID` (skipped entirely if `crypt_key` is empty, matching Go),
 /// then fetches price and stock concurrently.
-async fn price_inventory(State(state): State<RealtimeState>, headers: axum::http::HeaderMap, Query(q): Query<PriceInventoryQuery>) -> Response {
+async fn price_inventory(
+    State(state): State<RealtimeState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<PriceInventoryQuery>,
+) -> Response {
     if !state.crypt_key.is_empty() {
         let customer_id = headers.get("X-Customer-ID").and_then(|v| v.to_str().ok());
         let signature = headers.get("X-Customer-Sig").and_then(|v| v.to_str().ok());
         match (customer_id, signature) {
-            (Some(customer_id), Some(signature)) if hmac_auth::verify(state.crypt_key.as_bytes(), customer_id, signature) => {}
+            (Some(customer_id), Some(signature))
+                if hmac_auth::verify(state.crypt_key.as_bytes(), customer_id, signature) => {}
             _ => return error(StatusCode::UNAUTHORIZED, "invalid or missing signature"),
         }
     }
 
-    let (price_result, stock_result) = tokio::join!(price::lowest_price_by_sku(&state.pool, &q.sku), stock::stock_by_sku(&state.pool, &q.sku));
+    let (price_result, stock_result) = tokio::join!(
+        price::lowest_price_by_sku(&state.pool, &q.sku),
+        stock::stock_by_sku(&state.pool, &q.sku)
+    );
 
     match (price_result, stock_result) {
         (Ok(price), Ok(stock)) => Json(json!({
@@ -115,22 +126,45 @@ mod tests {
 
     async fn live_state(crypt_key: &str) -> Option<RealtimeState> {
         let pool = test_support::test_pool().await?;
-        Some(RealtimeState { pool, crypt_key: crypt_key.to_string() })
+        Some(RealtimeState {
+            pool,
+            crypt_key: crypt_key.to_string(),
+        })
     }
 
     #[tokio::test]
     async fn price_endpoint_returns_404_for_unknown_sku() {
-        let Some(state) = live_state("").await else { return };
+        let Some(state) = live_state("").await else {
+            return;
+        };
         let app = router(state);
-        let response = app.oneshot(Request::builder().uri("/price?sku=DEFINITELY-NOT-A-REAL-SKU").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/price?sku=DEFINITELY-NOT-A-REAL-SKU")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn stock_endpoint_returns_stock_for_a_known_sku() {
-        let Some(state) = live_state("").await else { return };
+        let Some(state) = live_state("").await else {
+            return;
+        };
         let app = router(state);
-        let response = app.oneshot(Request::builder().uri("/stock?sku=SAMPLE-SKU-0000").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/stock?sku=SAMPLE-SKU-0000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
         assert_eq!(json["sku"], "SAMPLE-SKU-0000");
@@ -138,9 +172,19 @@ mod tests {
 
     #[tokio::test]
     async fn tier_prices_endpoint_always_returns_an_empty_stub_list() {
-        let Some(state) = live_state("").await else { return };
+        let Some(state) = live_state("").await else {
+            return;
+        };
         let app = router(state);
-        let response = app.oneshot(Request::builder().uri("/tier-prices?sku=SAMPLE-SKU-0000").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/tier-prices?sku=SAMPLE-SKU-0000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let json = body_json(response).await;
         assert!(json["tier_prices"].as_array().unwrap().is_empty());
@@ -148,30 +192,59 @@ mod tests {
 
     #[tokio::test]
     async fn price_inventory_is_open_when_crypt_key_is_unset() {
-        let Some(state) = live_state("").await else { return };
+        let Some(state) = live_state("").await else {
+            return;
+        };
         let app = router(state);
-        let response = app.oneshot(Request::builder().uri("/price-inventory?sku=SAMPLE-SKU-0000").body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "no crypt key configured means the HMAC gate is skipped entirely, matching Go");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/price-inventory?sku=SAMPLE-SKU-0000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "no crypt key configured means the HMAC gate is skipped entirely, matching Go"
+        );
     }
 
     #[tokio::test]
     async fn price_inventory_rejects_missing_signature_when_crypt_key_is_set() {
-        let Some(state) = live_state("test-crypt-key").await else { return };
+        let Some(state) = live_state("test-crypt-key").await else {
+            return;
+        };
         let app = router(state);
-        let response = app.oneshot(Request::builder().uri("/price-inventory?sku=SAMPLE-SKU-0000").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/price-inventory?sku=SAMPLE-SKU-0000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn price_inventory_rejects_wrong_signature_when_crypt_key_is_set() {
-        let Some(state) = live_state("test-crypt-key").await else { return };
+        let Some(state) = live_state("test-crypt-key").await else {
+            return;
+        };
         let app = router(state);
         let response = app
             .oneshot(
                 Request::builder()
                     .uri("/price-inventory?sku=SAMPLE-SKU-0000")
                     .header("X-Customer-ID", "42")
-                    .header("X-Customer-Sig", "0000000000000000000000000000000000000000000000000000000000000000")
+                    .header(
+                        "X-Customer-Sig",
+                        "0000000000000000000000000000000000000000000000000000000000000000",
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -182,7 +255,9 @@ mod tests {
 
     #[tokio::test]
     async fn price_inventory_accepts_a_correctly_signed_request() {
-        let Some(state) = live_state("test-crypt-key").await else { return };
+        let Some(state) = live_state("test-crypt-key").await else {
+            return;
+        };
         let app = router(state);
         let sig = {
             use hmac::Mac;

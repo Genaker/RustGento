@@ -15,28 +15,47 @@ pub struct CategoryAssignment {
 /// "/"-delimited category paths (e.g.
 /// "Default Category/Shoes,Default Category/Sale"), matching Magento/
 /// Magmi's own CSV convention for on-the-fly category assignment.
-pub fn collect_categories(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> (Vec<CategoryAssignment>, Vec<String>) {
+pub fn collect_categories(
+    csv: &ParsedCsv,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Vec<CategoryAssignment>, Vec<String>) {
     let mut assignments = Vec::new();
     let mut warnings = Vec::new();
 
-    let Some(col) = csv.col_index("categories") else { return (assignments, warnings) };
+    let Some(col) = csv.col_index("categories") else {
+        return (assignments, warnings);
+    };
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&product_id) = sku_to_id.get(sku) else { continue };
-        let Some(val) = csv.field(row, col) else { continue };
+        let Some(&product_id) = sku_to_id.get(sku) else {
+            continue;
+        };
+        let Some(val) = csv.field(row, col) else {
+            continue;
+        };
 
         for raw_path in val.split(',') {
             let raw_path = raw_path.trim();
             if raw_path.is_empty() {
                 continue;
             }
-            let segments: Vec<String> = raw_path.split('/').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+            let segments: Vec<String> = raw_path
+                .split('/')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
             if segments.is_empty() {
-                warnings.push(format!("sku={sku}: empty category path {raw_path:?}, skipping"));
+                warnings.push(format!(
+                    "sku={sku}: empty category path {raw_path:?}, skipping"
+                ));
                 continue;
             }
-            assignments.push(CategoryAssignment { product_id, path: segments });
+            assignments.push(CategoryAssignment {
+                product_id,
+                path: segments,
+            });
         }
     }
 
@@ -47,7 +66,11 @@ pub fn collect_categories(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> 
 /// missing category in the path along the way (Magmi's "on the fly category
 /// creator/importer") -- then upserts the resulting product/category
 /// assignments into `catalog_category_product`.
-pub async fn flush_categories(pool: impl Into<Db>, assignments: &[CategoryAssignment], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_categories(
+    pool: impl Into<Db>,
+    assignments: &[CategoryAssignment],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if assignments.is_empty() {
         return Ok(());
     }
@@ -69,7 +92,8 @@ pub async fn flush_categories(pool: impl Into<Db>, assignments: &[CategoryAssign
         let category_id = match path_cache.get(&key) {
             Some(&id) => id,
             None => {
-                let id = resolve_or_create_category_path(&mut tx, &root, &a.path, name_attr_id).await?;
+                let id =
+                    resolve_or_create_category_path(&mut tx, &root, &a.path, name_attr_id).await?;
                 path_cache.insert(key, id);
                 id
             }
@@ -108,7 +132,13 @@ async fn find_or_create_category_name_attribute(tx: &mut Tx) -> Result<u16, sqlx
 }
 
 async fn find_or_create_root_category(tx: &mut Tx) -> Result<Category, sqlx::Error> {
-    if let Some(root) = tx.query("SELECT * FROM catalog_category_entity WHERE parent_id = 0 ORDER BY entity_id LIMIT 1").fetch_optional().await? {
+    if let Some(root) = tx
+        .query(
+            "SELECT * FROM catalog_category_entity WHERE parent_id = 0 ORDER BY entity_id LIMIT 1",
+        )
+        .fetch_optional()
+        .await?
+    {
         return Ok(root);
     }
 
@@ -123,7 +153,10 @@ async fn find_or_create_root_category(tx: &mut Tx) -> Result<Category, sqlx::Err
 }
 
 async fn fetch_category(tx: &mut Tx, entity_id: u64) -> Result<Category, sqlx::Error> {
-    tx.query("SELECT * FROM catalog_category_entity WHERE entity_id = ?").bind(entity_id).fetch_one().await
+    tx.query("SELECT * FROM catalog_category_entity WHERE entity_id = ?")
+        .bind(entity_id)
+        .fetch_one()
+        .await
 }
 
 /// Walks `path` under `root`, creating any missing category segment, and
@@ -202,7 +235,8 @@ mod tests {
     #[test]
     fn no_categories_column_is_a_no_op() {
         let csv = parse("sku,name\nSKU-1,Widget\n");
-        let (assignments, warnings) = collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
+        let (assignments, warnings) =
+            collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(assignments.is_empty());
         assert!(warnings.is_empty());
     }
@@ -210,17 +244,22 @@ mod tests {
     #[test]
     fn single_path_is_split_into_segments() {
         let csv = parse("sku,categories\nSKU-1,Default Category/Shoes/Running\n");
-        let (assignments, warnings) = collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
+        let (assignments, warnings) =
+            collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(warnings.is_empty());
         assert_eq!(assignments.len(), 1);
-        assert_eq!(assignments[0].path, vec!["Default Category", "Shoes", "Running"]);
+        assert_eq!(
+            assignments[0].path,
+            vec!["Default Category", "Shoes", "Running"]
+        );
         assert_eq!(assignments[0].product_id, 1);
     }
 
     #[test]
     fn multiple_paths_are_split_by_comma() {
         let csv = parse("sku,categories\nSKU-1,\"Default Category/Shoes,Default Category/Sale\"\n");
-        let (assignments, _) = collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
+        let (assignments, _) =
+            collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert_eq!(assignments.len(), 2);
         assert_eq!(assignments[0].path, vec!["Default Category", "Shoes"]);
         assert_eq!(assignments[1].path, vec!["Default Category", "Sale"]);
@@ -229,7 +268,8 @@ mod tests {
     #[test]
     fn blank_cell_is_skipped() {
         let csv = parse("sku,categories\nSKU-1,\n");
-        let (assignments, warnings) = collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
+        let (assignments, warnings) =
+            collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(assignments.is_empty());
         assert!(warnings.is_empty());
     }
@@ -245,7 +285,8 @@ mod tests {
     #[test]
     fn empty_path_segments_warn_and_are_skipped() {
         let csv = parse("sku,categories\nSKU-1,\"//\"\n");
-        let (assignments, warnings) = collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
+        let (assignments, warnings) =
+            collect_categories(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(assignments.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("empty category path"));
@@ -253,9 +294,14 @@ mod tests {
 
     #[tokio::test]
     async fn flush_categories_creates_hierarchy_and_assigns_product() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'")
+            .execute()
+            .await
+            .unwrap();
         let product_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-CAT-TEST-1')")
             .insert_id("entity_id")
             .await
@@ -270,52 +316,61 @@ mod tests {
 
         flush_categories(&pool, &assignments, 500).await.unwrap();
 
-        let leaf_id: u64 = pool.query(
-            "SELECT c.entity_id FROM catalog_category_entity c \
+        let leaf_id: u64 = pool
+            .query(
+                "SELECT c.entity_id FROM catalog_category_entity c \
              JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
              WHERE v.value = ?",
-        )
-        .bind(&unique_child)
-        .fetch_scalar()
-        .await
-        .unwrap();
-        let root_id: u64 = pool.query(
-            "SELECT c.entity_id FROM catalog_category_entity c \
+            )
+            .bind(&unique_child)
+            .fetch_scalar()
+            .await
+            .unwrap();
+        let root_id: u64 = pool
+            .query(
+                "SELECT c.entity_id FROM catalog_category_entity c \
              JOIN catalog_category_entity_varchar v ON v.entity_id = c.entity_id \
              WHERE v.value = ?",
-        )
-        .bind(&unique_root)
-        .fetch_scalar()
-        .await
-        .unwrap();
+            )
+            .bind(&unique_root)
+            .fetch_scalar()
+            .await
+            .unwrap();
 
-        let linked_product: u64 =
-            pool.query("SELECT product_id FROM catalog_category_product WHERE category_id = ?")
-                .bind(leaf_id)
-                .fetch_scalar()
-                .await
-                .unwrap();
-        assert_eq!(linked_product, product_id);
-
-        // Reimport must not duplicate the category or the link.
-        flush_categories(&pool, &assignments, 500).await.unwrap();
-        let link_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_category_product WHERE category_id = ?")
+        let linked_product: u64 = pool
+            .query("SELECT product_id FROM catalog_category_product WHERE category_id = ?")
             .bind(leaf_id)
             .fetch_scalar()
             .await
             .unwrap();
-        assert_eq!(link_count, 1, "upsert must not duplicate the link on reimport");
-        let category_count: i64 = pool.query(
-            "SELECT COUNT(*) FROM catalog_category_entity_varchar WHERE value IN (?, ?)",
-        )
-        .bind(&unique_root)
-        .bind(&unique_child)
-        .fetch_scalar()
-        .await
-        .unwrap();
+        assert_eq!(linked_product, product_id);
+
+        // Reimport must not duplicate the category or the link.
+        flush_categories(&pool, &assignments, 500).await.unwrap();
+        let link_count: i64 = pool
+            .query("SELECT COUNT(*) FROM catalog_category_product WHERE category_id = ?")
+            .bind(leaf_id)
+            .fetch_scalar()
+            .await
+            .unwrap();
+        assert_eq!(
+            link_count, 1,
+            "upsert must not duplicate the link on reimport"
+        );
+        let category_count: i64 = pool
+            .query("SELECT COUNT(*) FROM catalog_category_entity_varchar WHERE value IN (?, ?)")
+            .bind(&unique_root)
+            .bind(&unique_child)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(category_count, 2, "reimport must not recreate the path");
 
-        pool.query("DELETE FROM catalog_category_product WHERE category_id = ?").bind(leaf_id).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_category_product WHERE category_id = ?")
+            .bind(leaf_id)
+            .execute()
+            .await
+            .unwrap();
         pool.query("DELETE FROM catalog_category_entity_varchar WHERE entity_id IN (?, ?)")
             .bind(leaf_id)
             .bind(root_id)
@@ -328,6 +383,9 @@ mod tests {
             .execute()
             .await
             .unwrap();
-        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-CAT-TEST-%'")
+            .execute()
+            .await
+            .unwrap();
     }
 }

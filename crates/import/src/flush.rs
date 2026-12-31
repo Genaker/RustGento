@@ -42,7 +42,11 @@ macro_rules! impl_eav_flush {
                     " (entity_id, attribute_id, store_id, value) "
                 ));
                 query.push_values(chunk, |values, row| {
-                    values.push_bind(row.entity_id).push_bind(row.attribute_id).push_bind(row.store_id).push_bind(&row.value);
+                    values
+                        .push_bind(row.entity_id)
+                        .push_bind(row.attribute_id)
+                        .push_bind(row.store_id)
+                        .push_bind(&row.value);
                 });
                 query.on_conflict_update(&EAV_KEY, &["value"]);
                 query.execute().await?;
@@ -57,11 +61,19 @@ impl_eav_flush!(flush_varchar, "catalog_product_entity_varchar", String);
 impl_eav_flush!(flush_int, "catalog_product_entity_int", i32);
 impl_eav_flush!(flush_decimal, "catalog_product_entity_decimal", f64);
 impl_eav_flush!(flush_text, "catalog_product_entity_text", String);
-impl_eav_flush!(flush_datetime, "catalog_product_entity_datetime", NaiveDateTime);
+impl_eav_flush!(
+    flush_datetime,
+    "catalog_product_entity_datetime",
+    NaiveDateTime
+);
 
 /// Batched upsert into `cataloginventory_stock_item`, keyed on
 /// `(product_id, stock_id)` -- matches Go's `flushStock`.
-pub async fn flush_stock(pool: impl Into<Db>, rows: &[StockItem], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_stock(
+    pool: impl Into<Db>,
+    rows: &[StockItem],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -84,7 +96,17 @@ pub async fn flush_stock(pool: impl Into<Db>, rows: &[StockItem], batch_size: us
                 .push_bind(row.min_sale_qty)
                 .push_bind(row.max_sale_qty);
         });
-        query.on_conflict_update(&["product_id", "stock_id"], &["qty", "is_in_stock", "manage_stock", "min_qty", "min_sale_qty", "max_sale_qty"]);
+        query.on_conflict_update(
+            &["product_id", "stock_id"],
+            &[
+                "qty",
+                "is_in_stock",
+                "manage_stock",
+                "min_qty",
+                "min_sale_qty",
+                "max_sale_qty",
+            ],
+        );
         query.execute().await?;
     }
     tx.commit().await?;
@@ -93,12 +115,18 @@ pub async fn flush_stock(pool: impl Into<Db>, rows: &[StockItem], batch_size: us
 
 /// Batched upsert into `catalog_product_index_price`, keyed on
 /// `(entity_id, customer_group_id, website_id)` -- matches Go's `flushPrice`.
-pub async fn flush_price(pool: impl Into<Db>, rows: &[ProductIndexPrice], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_price(
+    pool: impl Into<Db>,
+    rows: &[ProductIndexPrice],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
     let pool = pool.into();
-    let rows = pool.upsert_rows(rows, |row| (row.entity_id, row.customer_group_id, row.website_id));
+    let rows = pool.upsert_rows(rows, |row| {
+        (row.entity_id, row.customer_group_id, row.website_id)
+    });
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
         let mut query = tx.query(
@@ -117,7 +145,16 @@ pub async fn flush_price(pool: impl Into<Db>, rows: &[ProductIndexPrice], batch_
                 .push_bind(row.max_price)
                 .push_bind(row.tier_price);
         });
-        query.on_conflict_update(&["entity_id", "customer_group_id", "website_id"], &["price", "final_price", "min_price", "max_price", "tier_price"]);
+        query.on_conflict_update(
+            &["entity_id", "customer_group_id", "website_id"],
+            &[
+                "price",
+                "final_price",
+                "min_price",
+                "max_price",
+                "tier_price",
+            ],
+        );
         query.execute().await?;
     }
     tx.commit().await?;
@@ -165,10 +202,17 @@ mod tests {
 
     #[tokio::test]
     async fn flush_varchar_upserts_a_row() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let entity_id = scratch_product(&pool, "RUST-FLUSH-TEST-VARCHAR").await;
 
-        let rows = vec![EavValue { entity_id, attribute_id: 32000, store_id: 0, value: "rust test value".to_string() }];
+        let rows = vec![EavValue {
+            entity_id,
+            attribute_id: 32000,
+            store_id: 0,
+            value: "rust test value".to_string(),
+        }];
         flush_varchar(&pool, &rows, 500).await.unwrap();
 
         let value: String = pool.query(
@@ -182,7 +226,12 @@ mod tests {
         assert_eq!(value, "rust test value");
 
         // Upsert again with a new value -- should update, not duplicate.
-        let rows = vec![EavValue { entity_id, attribute_id: 32000, store_id: 0, value: "updated value".to_string() }];
+        let rows = vec![EavValue {
+            entity_id,
+            attribute_id: 32000,
+            store_id: 0,
+            value: "updated value".to_string(),
+        }];
         flush_varchar(&pool, &rows, 500).await.unwrap();
         let count: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_entity_varchar WHERE entity_id = ? AND attribute_id = ?",
@@ -192,14 +241,19 @@ mod tests {
         .fetch_scalar()
         .await
         .unwrap();
-        assert_eq!(count, 1, "upsert must update in place, not insert a duplicate row");
+        assert_eq!(
+            count, 1,
+            "upsert must update in place, not insert a duplicate row"
+        );
 
         delete_scratch_product(&pool, "RUST-FLUSH-TEST-VARCHAR").await;
     }
 
     #[tokio::test]
     async fn flush_stock_upserts_a_row() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let entity_id = scratch_product(&pool, "RUST-FLUSH-TEST-STOCK").await;
 
         let rows = vec![StockItem {
@@ -218,14 +272,15 @@ mod tests {
         }];
         flush_stock(&pool, &rows, 500).await.unwrap();
 
-        let qty: f64 = pool.query(
-            "SELECT qty FROM cataloginventory_stock_item WHERE product_id = ? AND stock_id = ?",
-        )
-        .bind(entity_id)
-        .bind(DEFAULT_STOCK_ID)
-        .fetch_scalar()
-        .await
-        .unwrap();
+        let qty: f64 = pool
+            .query(
+                "SELECT qty FROM cataloginventory_stock_item WHERE product_id = ? AND stock_id = ?",
+            )
+            .bind(entity_id)
+            .bind(DEFAULT_STOCK_ID)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(qty, 42.0);
 
         delete_scratch_product(&pool, "RUST-FLUSH-TEST-STOCK").await;
@@ -233,7 +288,9 @@ mod tests {
 
     #[tokio::test]
     async fn flush_price_upserts_a_row() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let entity_id = scratch_product(&pool, "RUST-FLUSH-TEST-PRICE").await;
 
         let rows = vec![ProductIndexPrice {
@@ -263,7 +320,9 @@ mod tests {
 
     #[tokio::test]
     async fn empty_rows_are_a_no_op_for_every_flush_fn() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         flush_varchar(&pool, &[], 500).await.unwrap();
         flush_int(&pool, &[], 500).await.unwrap();
         flush_decimal(&pool, &[], 500).await.unwrap();

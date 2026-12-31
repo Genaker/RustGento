@@ -118,7 +118,10 @@ mod tests {
             sort_order: 0,
         };
         let json = serde_json::to_string(&v).unwrap();
-        assert_eq!(serde_json::from_str::<ProductOptionTypeValue>(&json).unwrap(), v);
+        assert_eq!(
+            serde_json::from_str::<ProductOptionTypeValue>(&json).unwrap(),
+            v
+        );
     }
 
     #[test]

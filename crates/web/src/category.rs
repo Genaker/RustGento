@@ -13,8 +13,20 @@ pub struct CategoryQuery {
     limit: Option<usize>,
 }
 
-pub async fn show(State(state): State<WebState>, Path(category_id): Path<u64>, Query(q): Query<CategoryQuery>) -> Response {
-    let flat = match repository::category_db::fetch_flat_by_id(&state.pool, &state.category_cache, &state.category_meta, 0, category_id).await {
+pub async fn show(
+    State(state): State<WebState>,
+    Path(category_id): Path<u64>,
+    Query(q): Query<CategoryQuery>,
+) -> Response {
+    let flat = match repository::category_db::fetch_flat_by_id(
+        &state.pool,
+        &state.category_cache,
+        &state.category_meta,
+        0,
+        category_id,
+    )
+    .await
+    {
         Ok(Some(flat)) => flat,
         Ok(None) => return (StatusCode::NOT_FOUND, "Category not found").into_response(),
         Err(e) => {
@@ -27,19 +39,33 @@ pub async fn show(State(state): State<WebState>, Path(category_id): Path<u64>, Q
         Ok(ids) => ids,
         Err(e) => {
             tracing::error!("category product list failed: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Error fetching category products").into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Error fetching category products",
+            )
+                .into_response();
         }
     };
 
     let pagination = paginate(product_ids.len(), q.p.unwrap_or(1), q.limit.unwrap_or(20));
     let start = (pagination.page - 1) * pagination.limit;
     let end = (start + pagination.limit).min(product_ids.len());
-    let page_ids = product_ids.get(start.min(product_ids.len())..end).unwrap_or(&[]);
+    let page_ids = product_ids
+        .get(start.min(product_ids.len())..end)
+        .unwrap_or(&[]);
 
     let flat_products = if page_ids.is_empty() {
         Vec::new()
     } else {
-        match repository::product_db::fetch_flat_by_ids(&state.pool, &state.product_cache, &state.product_code_map, 0, page_ids).await {
+        match repository::product_db::fetch_flat_by_ids(
+            &state.pool,
+            &state.product_cache,
+            &state.product_code_map,
+            0,
+            page_ids,
+        )
+        .await
+        {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!("category product flatten failed: {e}");
@@ -51,7 +77,10 @@ pub async fn show(State(state): State<WebState>, Path(category_id): Path<u64>, Q
     let products: Vec<GridProduct> = flat_products
         .iter()
         .map(|p| GridProduct {
-            entity_id: p.get("entity_id").and_then(|v| v.as_u64()).unwrap_or_default(),
+            entity_id: p
+                .get("entity_id")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_default(),
             name: string_field(p, "name"),
             sku: string_field(p, "sku"),
             price: string_field(p, "price"),
@@ -61,12 +90,18 @@ pub async fn show(State(state): State<WebState>, Path(category_id): Path<u64>, Q
 
     let (category_tree_html, top_nav_html) = state.nav_fragments().await;
 
-    let category_name = flat.get("name").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| category_id.to_string());
+    let category_name = flat
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| category_id.to_string());
     let title = format!("Category Page - {category_name} - RustGento");
 
     let page = CategoryPage {
         title,
-        meta_description: format!("Browse our {category_name} collection. Find the best products in our catalog."),
+        meta_description: format!(
+            "Browse our {category_name} collection. Find the best products in our catalog."
+        ),
         category_tree_html,
         top_nav_html,
         search_query: String::new(),

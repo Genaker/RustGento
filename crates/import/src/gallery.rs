@@ -26,7 +26,10 @@ pub struct GalleryRow {
 pub fn collect_gallery(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> Vec<GalleryRow> {
     let mut rows = Vec::new();
 
-    let active: Vec<usize> = GALLERY_COLUMNS.iter().filter_map(|c| csv.col_index(c)).collect();
+    let active: Vec<usize> = GALLERY_COLUMNS
+        .iter()
+        .filter_map(|c| csv.col_index(c))
+        .collect();
     if active.is_empty() {
         return rows;
     }
@@ -35,10 +38,14 @@ pub fn collect_gallery(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> Vec
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&entity_id) = sku_to_id.get(sku) else { continue };
+        let Some(&entity_id) = sku_to_id.get(sku) else {
+            continue;
+        };
 
         for &col in &active {
-            let Some(val) = csv.field(row, col) else { continue };
+            let Some(val) = csv.field(row, col) else {
+                continue;
+            };
             for img in val.split('|') {
                 let img = img.trim();
                 if img.is_empty() {
@@ -50,7 +57,13 @@ pub fn collect_gallery(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> Vec
                 }
                 rows.push(GalleryRow {
                     entity_id,
-                    pool_row: ProductMediaGallery { value_id: 0, attribute_id: 87, value: Some(img.to_string()), media_type: "image".into(), disabled: 0 },
+                    pool_row: ProductMediaGallery {
+                        value_id: 0,
+                        attribute_id: 87,
+                        value: Some(img.to_string()),
+                        media_type: "image".into(),
+                        disabled: 0,
+                    },
                 });
             }
         }
@@ -63,7 +76,11 @@ pub fn collect_gallery(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> Vec
 /// its owning product via
 /// `catalog_product_entity_media_gallery_value_to_entity`, by the new
 /// `value_id`s of each chunk.
-pub async fn flush_gallery(pool: impl Into<Db>, rows: &[GalleryRow], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_gallery(
+    pool: impl Into<Db>,
+    rows: &[GalleryRow],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -74,11 +91,18 @@ pub async fn flush_gallery(pool: impl Into<Db>, rows: &[GalleryRow], batch_size:
     for chunk in rows.chunks(batch_size.max(1)) {
         let mut query = tx.query("INSERT INTO catalog_product_entity_media_gallery (attribute_id, value, media_type, disabled) ");
         query.push_values(chunk, |values, row| {
-            values.push_bind(row.pool_row.attribute_id).push_bind(&row.pool_row.value).push_bind(&row.pool_row.media_type).push_bind(row.pool_row.disabled);
+            values
+                .push_bind(row.pool_row.attribute_id)
+                .push_bind(&row.pool_row.value)
+                .push_bind(&row.pool_row.media_type)
+                .push_bind(row.pool_row.disabled);
         });
         let ids = query.insert_ids("value_id", chunk.len()).await?;
         for (row, value_id) in chunk.iter().zip(ids) {
-            links.push(ProductMediaGalleryValueToEntity { entity_id: row.entity_id, value_id });
+            links.push(ProductMediaGalleryValueToEntity {
+                entity_id: row.entity_id,
+                value_id,
+            });
         }
     }
 
@@ -134,18 +158,50 @@ mod tests {
 
     #[tokio::test]
     async fn flush_links_each_image_to_its_product() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')")
+            .execute()
+            .await
+            .unwrap();
         let a = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-A')")
             .insert_id("entity_id").await.unwrap();
         let b = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-GAL-B')")
             .insert_id("entity_id").await.unwrap();
 
         let rows = vec![
-            GalleryRow { entity_id: a, pool_row: ProductMediaGallery { value_id: 0, attribute_id: 87, value: Some("/m/y/a1.jpg".into()), media_type: "image".into(), disabled: 0 } },
-            GalleryRow { entity_id: a, pool_row: ProductMediaGallery { value_id: 0, attribute_id: 87, value: Some("/m/y/a2.jpg".into()), media_type: "image".into(), disabled: 0 } },
-            GalleryRow { entity_id: b, pool_row: ProductMediaGallery { value_id: 0, attribute_id: 87, value: Some("/m/y/b1.jpg".into()), media_type: "image".into(), disabled: 0 } },
+            GalleryRow {
+                entity_id: a,
+                pool_row: ProductMediaGallery {
+                    value_id: 0,
+                    attribute_id: 87,
+                    value: Some("/m/y/a1.jpg".into()),
+                    media_type: "image".into(),
+                    disabled: 0,
+                },
+            },
+            GalleryRow {
+                entity_id: a,
+                pool_row: ProductMediaGallery {
+                    value_id: 0,
+                    attribute_id: 87,
+                    value: Some("/m/y/a2.jpg".into()),
+                    media_type: "image".into(),
+                    disabled: 0,
+                },
+            },
+            GalleryRow {
+                entity_id: b,
+                pool_row: ProductMediaGallery {
+                    value_id: 0,
+                    attribute_id: 87,
+                    value: Some("/m/y/b1.jpg".into()),
+                    media_type: "image".into(),
+                    disabled: 0,
+                },
+            },
         ];
         flush_gallery(&pool, &rows, 500).await.unwrap();
 
@@ -157,16 +213,17 @@ mod tests {
         assert_eq!(b_count, 1);
 
         // Every link must point at a value_id that actually exists in the pool.
-        let orphaned: i64 = pool.query(
-            "SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity vte \
+        let orphaned: i64 = pool
+            .query(
+                "SELECT COUNT(*) FROM catalog_product_entity_media_gallery_value_to_entity vte \
              LEFT JOIN catalog_product_entity_media_gallery g ON g.value_id = vte.value_id \
              WHERE vte.entity_id IN (?, ?) AND g.value_id IS NULL",
-        )
-        .bind(a)
-        .bind(b)
-        .fetch_scalar()
-        .await
-        .unwrap();
+            )
+            .bind(a)
+            .bind(b)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(orphaned, 0);
 
         pool.query(
@@ -179,6 +236,9 @@ mod tests {
         .await
         .unwrap();
         pool.query("DELETE FROM catalog_product_entity_media_gallery_value_to_entity WHERE entity_id IN (?, ?)").bind(a).bind(b).execute().await.unwrap();
-        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-GAL-A', 'RUST-GAL-B')")
+            .execute()
+            .await
+            .unwrap();
     }
 }

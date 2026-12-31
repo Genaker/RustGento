@@ -22,22 +22,35 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 async fn databases() -> Option<[Db; 2]> {
-    let (Ok(mysql), Ok(postgres)) = (std::env::var("COMPARE_MYSQL_URL"), std::env::var("COMPARE_POSTGRES_URL")) else {
+    let (Ok(mysql), Ok(postgres)) = (
+        std::env::var("COMPARE_MYSQL_URL"),
+        std::env::var("COMPARE_POSTGRES_URL"),
+    ) else {
         eprintln!("skipped: COMPARE_MYSQL_URL and COMPARE_POSTGRES_URL are not set");
         return None;
     };
     let mut pools = Vec::new();
     for url in [mysql, postgres] {
-        pools.push(Db::connect(&url, Duration::from_secs(5)).await.unwrap_or_else(|e| panic!("cannot connect: {e}")));
+        pools.push(
+            Db::connect(&url, Duration::from_secs(5))
+                .await
+                .unwrap_or_else(|e| panic!("cannot connect: {e}")),
+        );
     }
     let pools: [Db; 2] = pools.try_into().ok().unwrap();
-    assert_eq!(pools.each_ref().map(|p| p.driver().name()), ["MySQL", "Postgres"]);
+    assert_eq!(
+        pools.each_ref().map(|p| p.driver().name()),
+        ["MySQL", "Postgres"]
+    );
     Some(pools)
 }
 
 /// All routes of the server on one database, without its caches.
 async fn server(pool: &Db) -> Router {
-    let rest = api_rest::state::AppState { product_flat_cache_enabled: false, ..api_rest::state::AppState::new(pool).await.unwrap() };
+    let rest = api_rest::state::AppState {
+        product_flat_cache_enabled: false,
+        ..api_rest::state::AppState::new(pool).await.unwrap()
+    };
     let graphql = GraphQLContext {
         pool: pool.clone(),
         product_cache: Arc::new(FlatCache::new()),
@@ -46,14 +59,22 @@ async fn server(pool: &Db) -> Router {
         category_meta: Arc::new(category_db::load_attribute_meta(pool).await.unwrap()),
         product_flat_cache_enabled: false,
     };
-    let realtime = api_realtime::RealtimeState { pool: pool.clone(), crypt_key: String::new() };
+    let realtime = api_realtime::RealtimeState {
+        pool: pool.clone(),
+        crypt_key: String::new(),
+    };
     api_rest::build_router(rest)
         .merge(api_graphql::router(graphql))
         .nest("/api/realtime", api_realtime::router(realtime))
         .merge(web::router(web::WebState::new(pool).await.unwrap()))
 }
 
-async fn send(server: &Router, method: &str, uri: &str, body: Option<&Value>) -> (StatusCode, String) {
+async fn send(
+    server: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> (StatusCode, String) {
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -70,7 +91,10 @@ async fn send(server: &Router, method: &str, uri: &str, body: Option<&Value>) ->
 /// The credentials the server reads from the environment, `:` when unset.
 fn basic_auth() -> String {
     let [user, pass] = ["API_USER", "API_PASS"].map(|name| std::env::var(name).unwrap_or_default());
-    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}")))
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
+    )
 }
 
 /// Removes what differs between two installations of the same store: when it
@@ -101,13 +125,32 @@ impl Comparison {
     fn add(&mut self, what: &str, mysql: String, postgres: String) {
         self.compared += 1;
         if mysql != postgres {
-            let at = mysql.bytes().zip(postgres.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(40);
-            let part = |s: &str| String::from_utf8_lossy(s.as_bytes().get(at..).unwrap_or_default()).chars().take(200).collect::<String>();
-            self.different.push(format!("{what}\n  MySQL    {}\n  Postgres {}", part(&mysql), part(&postgres)));
+            let at = mysql
+                .bytes()
+                .zip(postgres.bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+                .saturating_sub(40);
+            let part = |s: &str| {
+                String::from_utf8_lossy(s.as_bytes().get(at..).unwrap_or_default())
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            };
+            self.different.push(format!(
+                "{what}\n  MySQL    {}\n  Postgres {}",
+                part(&mysql),
+                part(&postgres)
+            ));
         }
     }
 
-    async fn request(&mut self, servers: &[Router; 2], uri: &str, body: Option<Value>) -> StatusCode {
+    async fn request(
+        &mut self,
+        servers: &[Router; 2],
+        uri: &str,
+        body: Option<Value>,
+    ) -> StatusCode {
         let method = if body.is_some() { "POST" } else { "GET" };
         let mut answers = Vec::new();
         for server in servers {
@@ -125,31 +168,63 @@ impl Comparison {
         }
         let status = answers[0].0;
         let [mysql, postgres] = [0, 1].map(|i| format!("{} {}", answers[i].0, answers[i].1));
-        self.add(&format!("{uri} {}", body.unwrap_or_default()), mysql, postgres);
+        self.add(
+            &format!("{uri} {}", body.unwrap_or_default()),
+            mysql,
+            postgres,
+        );
         status
     }
 
     fn finish(self, what: &str) {
-        println!("{what}: {} compared, {} different", self.compared, self.different.len());
+        println!(
+            "{what}: {} compared, {} different",
+            self.compared,
+            self.different.len()
+        );
         assert!(self.compared > 0, "{what}: nothing to compare");
-        let first = self.different.iter().take(5).map(String::as_str).collect::<Vec<_>>().join("\n");
-        assert!(self.different.is_empty(), "{what}: {} of {} differ\n{first}", self.different.len(), self.compared);
+        let first = self
+            .different
+            .iter()
+            .take(5)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            self.different.is_empty(),
+            "{what}: {} of {} differ\n{first}",
+            self.different.len(),
+            self.compared
+        );
     }
 }
 
 async fn ids_and_skus(pool: &Db) -> (Vec<u64>, Vec<String>) {
-    let ids = pool.query("SELECT entity_id FROM catalog_product_entity ORDER BY entity_id").fetch_scalars().await.unwrap();
-    let skus = pool.query("SELECT sku FROM catalog_product_entity ORDER BY entity_id").fetch_scalars().await.unwrap();
+    let ids = pool
+        .query("SELECT entity_id FROM catalog_product_entity ORDER BY entity_id")
+        .fetch_scalars()
+        .await
+        .unwrap();
+    let skus = pool
+        .query("SELECT sku FROM catalog_product_entity ORDER BY entity_id")
+        .fetch_scalars()
+        .await
+        .unwrap();
     (ids, skus)
 }
 
 async fn category_ids(pool: &Db) -> Vec<u64> {
-    pool.query("SELECT entity_id FROM catalog_category_entity ORDER BY entity_id").fetch_scalars().await.unwrap()
+    pool.query("SELECT entity_id FROM catalog_category_entity ORDER BY entity_id")
+        .fetch_scalars()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn rest_answers_are_the_same() {
-    let Some(pools) = databases().await else { return };
+    let Some(pools) = databases().await else {
+        return;
+    };
     let servers = [server(&pools[0]).await, server(&pools[1]).await];
     let mut comparison = Comparison::default();
 
@@ -168,41 +243,64 @@ async fn rest_answers_are_the_same() {
         comparison.request(&servers, uri, None).await;
     }
     for id in ids_and_skus(&pools[0]).await.0 {
-        let status = comparison.request(&servers, &format!("/api/products/{id}"), None).await;
+        let status = comparison
+            .request(&servers, &format!("/api/products/{id}"), None)
+            .await;
         assert_eq!(status, StatusCode::OK);
     }
     for id in category_ids(&pools[0]).await {
-        comparison.request(&servers, &format!("/api/category/{id}"), None).await;
-        comparison.request(&servers, &format!("/api/category/{id}/flat"), None).await;
+        comparison
+            .request(&servers, &format!("/api/category/{id}"), None)
+            .await;
+        comparison
+            .request(&servers, &format!("/api/category/{id}/flat"), None)
+            .await;
     }
     comparison.finish("REST");
 }
 
 #[tokio::test]
 async fn realtime_answers_are_the_same() {
-    let Some(pools) = databases().await else { return };
+    let Some(pools) = databases().await else {
+        return;
+    };
     let servers = [server(&pools[0]).await, server(&pools[1]).await];
     let mut comparison = Comparison::default();
 
     let encoded = |sku: &str| sku.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
     for sku in ids_and_skus(&pools[0]).await.1 {
         for endpoint in ["price", "stock", "price-inventory"] {
-            comparison.request(&servers, &format!("/api/realtime/{endpoint}?sku={}", encoded(&sku)), None).await;
+            comparison
+                .request(
+                    &servers,
+                    &format!("/api/realtime/{endpoint}?sku={}", encoded(&sku)),
+                    None,
+                )
+                .await;
         }
         // MySQL finds a SKU whatever its case is.
-        comparison.request(&servers, &format!("/api/realtime/stock?sku={}", encoded(&sku.to_lowercase())), None).await;
+        comparison
+            .request(
+                &servers,
+                &format!("/api/realtime/stock?sku={}", encoded(&sku.to_lowercase())),
+                None,
+            )
+            .await;
     }
     comparison.finish("realtime");
 }
 
 #[tokio::test]
 async fn graphql_answers_are_the_same() {
-    let Some(pools) = databases().await else { return };
+    let Some(pools) = databases().await else {
+        return;
+    };
     let servers = [server(&pools[0]).await, server(&pools[1]).await];
     let mut comparison = Comparison::default();
 
     const PRODUCT: &str = "{entity_id sku name price final_price url_key image short_description description is_in_stock qty type_id category_ids media_gallery{value_id value media_type disabled}}";
-    const MAGENTO_PRODUCT: &str = "{items{__typename uid sku name url_key} total_count page_info{total_pages}}";
+    const MAGENTO_PRODUCT: &str =
+        "{items{__typename uid sku name url_key} total_count page_info{total_pages}}";
     let mut queries = vec![
         format!("{{products(pageSize: 100000) {{items{PRODUCT} total_count page_info{{total_pages}}}}}}"),
         format!("{{products(pageSize: 9, currentPage: 3) {{items{PRODUCT} total_count page_info{{total_pages}}}}}}"),
@@ -214,14 +312,18 @@ async fn graphql_answers_are_the_same() {
         queries.push(format!("{{category(id: \"{id}\") {{entity_id name}}}}"));
     }
     for query in queries {
-        comparison.request(&servers, "/graphql", Some(json!({ "query": query }))).await;
+        comparison
+            .request(&servers, "/graphql", Some(json!({ "query": query })))
+            .await;
     }
     comparison.finish("GraphQL");
 }
 
 #[tokio::test]
 async fn storefront_pages_are_the_same() {
-    let Some(pools) = databases().await else { return };
+    let Some(pools) = databases().await else {
+        return;
+    };
     let servers = [server(&pools[0]).await, server(&pools[1]).await];
     let mut comparison = Comparison::default();
 
@@ -229,19 +331,40 @@ async fn storefront_pages_are_the_same() {
     for (server, driver) in servers.iter().zip(["MySQL", "Postgres"]) {
         let (status, html) = send(server, "GET", "/", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(html.contains(&format!(">{driver}</span>")), "the home page names the database");
+        assert!(
+            html.contains(&format!(">{driver}</span>")),
+            "the home page names the database"
+        );
         pages.push(html.replace(&format!(">{driver}</span>"), "></span>"));
     }
     let [mysql, postgres] = pages.try_into().unwrap();
     comparison.add("/", mysql, postgres);
 
     for id in category_ids(&pools[0]).await {
-        comparison.request(&servers, &format!("/category/{id}"), None).await;
-        comparison.request(&servers, &format!("/category/{id}?p=2&limit=5"), None).await;
+        comparison
+            .request(&servers, &format!("/category/{id}"), None)
+            .await;
+        comparison
+            .request(&servers, &format!("/category/{id}?p=2&limit=5"), None)
+            .await;
     }
-    for q in ["bag", "BAG", "yoga", "100%25", "a_b", "%5C", "o%27neil", "sample-sku", "nothing+like+this"] {
-        comparison.request(&servers, &format!("/search?q={q}"), None).await;
-        comparison.request(&servers, &format!("/search?q={q}&p=2&limit=5"), None).await;
+    for q in [
+        "bag",
+        "BAG",
+        "yoga",
+        "100%25",
+        "a_b",
+        "%5C",
+        "o%27neil",
+        "sample-sku",
+        "nothing+like+this",
+    ] {
+        comparison
+            .request(&servers, &format!("/search?q={q}"), None)
+            .await;
+        comparison
+            .request(&servers, &format!("/search?q={q}&p=2&limit=5"), None)
+            .await;
     }
     comparison.finish("storefront");
 }
@@ -255,9 +378,21 @@ fn import_csv(run: u32) -> String {
     let mut csv = format!("{COLUMNS}\n");
     for i in 0..600u32 {
         let price = f64::from(i * 7 + run) / 3.0;
-        let special = if i % 3 == 0 { format!("{:.2}", price / 2.0) } else { String::new() };
-        let special_from = if i % 3 == 0 { format!("2026-0{run}-15 10:20:30") } else { String::new() };
-        let color = if i % 4 == 0 { (100 + run).to_string() } else { String::new() };
+        let special = if i % 3 == 0 {
+            format!("{:.2}", price / 2.0)
+        } else {
+            String::new()
+        };
+        let special_from = if i % 3 == 0 {
+            format!("2026-0{run}-15 10:20:30")
+        } else {
+            String::new()
+        };
+        let color = if i % 4 == 0 {
+            (100 + run).to_string()
+        } else {
+            String::new()
+        };
         csv.push_str(&format!(
             "{PREFIX}{i:04},simple,\"Товар \"\"{i}\"\", run {run}\",rustgento-compare-{i},\"<p>It's {i}\\{run} % _ ’ 😀</p>\n<p>two lines</p>\",\
              ,{status},4,{price:.4},{special},{special_from},{weight:.3},{color},\
@@ -341,7 +476,12 @@ async fn imported_rows(pool: &Db) -> Vec<(&'static str, Vec<String>)> {
     ];
     let mut result = Vec::new();
     for (name, sql) in queries {
-        let mut rows: Vec<String> = pool.query(sql).bind(&format!("{PREFIX}%")).fetch_scalars().await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut rows: Vec<String> = pool
+            .query(sql)
+            .bind(&format!("{PREFIX}%"))
+            .fetch_scalars()
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         rows.sort_unstable();
         result.push((name, rows));
     }
@@ -358,14 +498,22 @@ async fn remove_imported(pool: &Db) {
     .await
     .unwrap();
     for table in ["cataloginventory_stock_item", "catalog_product_index_price"] {
-        let id = if table == "cataloginventory_stock_item" { "product_id" } else { "entity_id" };
+        let id = if table == "cataloginventory_stock_item" {
+            "product_id"
+        } else {
+            "entity_id"
+        };
         pool.query(format!("DELETE FROM {table} WHERE {id} IN (SELECT entity_id FROM catalog_product_entity WHERE sku LIKE ?)"))
             .bind(&format!("{PREFIX}%"))
             .execute()
             .await
             .unwrap();
     }
-    pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE ?").bind(&format!("{PREFIX}%")).execute().await.unwrap();
+    pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE ?")
+        .bind(&format!("{PREFIX}%"))
+        .execute()
+        .await
+        .unwrap();
     pool.query("DELETE FROM catalog_category_entity WHERE entity_id IN (SELECT entity_id FROM catalog_category_entity_varchar WHERE value LIKE 'Sub _' OR value = 'RustGento Compare')")
         .execute()
         .await
@@ -374,7 +522,9 @@ async fn remove_imported(pool: &Db) {
 
 #[tokio::test]
 async fn writes_store_the_same_rows() {
-    let Some(pools) = databases().await else { return };
+    let Some(pools) = databases().await else {
+        return;
+    };
     if std::env::var("COMPARE_IMPORT").is_err() {
         eprintln!("skipped: COMPARE_IMPORT is not set, and this test writes to both databases");
         return;
@@ -390,10 +540,17 @@ async fn writes_store_the_same_rows() {
                 let csv = std::io::Cursor::new(import_csv(run));
                 let result = match pool {
                     Db::MySql(_) => import_products(pool, csv, ImportOptions::default()).await,
-                    Db::Postgres(pg) => import_products_pg(pg, csv, ImportOptions::default(), write_mode).await,
+                    Db::Postgres(pg) => {
+                        import_products_pg(pg, csv, ImportOptions::default(), write_mode).await
+                    }
                 }
                 .unwrap_or_else(|e| panic!("{} run {run}: {e}", pool.driver().name()));
-                assert_eq!((result.created, result.updated), if run == 1 { (601, 0) } else { (0, 601) }, "{}", pool.driver().name());
+                assert_eq!(
+                    (result.created, result.updated),
+                    if run == 1 { (601, 0) } else { (0, 601) },
+                    "{}",
+                    pool.driver().name()
+                );
                 assert!(result.warnings.is_empty(), "{:?}", result.warnings);
                 results.push(imported_rows(pool).await);
             }
@@ -426,21 +583,30 @@ async fn writes_store_the_same_rows() {
         let product = |sku: &str| json!({ "attribute_set_id": 4, "type_id": "simple", "sku": format!("{PREFIX}{sku}") });
         let (status, body) = send(&server, "POST", "/api/products", Some(&product("REST"))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        let id = serde_json::from_str::<Value>(&body).unwrap()["product"]["entity_id"].as_u64().unwrap();
+        let id = serde_json::from_str::<Value>(&body).unwrap()["product"]["entity_id"]
+            .as_u64()
+            .unwrap();
         let uri = format!("/api/products/{id}");
         log.push(send(&server, "PUT", &uri, Some(&product("REST-2"))).await);
         log.push(send(&server, "PUT", &uri, Some(&product("REST-2"))).await);
         log.push(send(&server, "GET", &uri, None).await);
         log.push(send(&server, "DELETE", &uri, None).await);
         log.push(send(&server, "DELETE", &uri, None).await);
-        assert_eq!(log.iter().map(|(status, _)| status.as_u16()).collect::<Vec<_>>(), [200, 200, 200, 200, 204, 404], "{log:?}");
+        assert_eq!(
+            log.iter()
+                .map(|(status, _)| status.as_u16())
+                .collect::<Vec<_>>(),
+            [200, 200, 200, 200, 204, 404],
+            "{log:?}"
+        );
 
         let log: Vec<String> = log
             .into_iter()
             .map(|(status, text)| {
                 let mut json = serde_json::from_str(&text).unwrap_or(Value::Null);
                 normalized(&mut json);
-                format!("{status} {json}").replace(&format!("\"entity_id\":{id}"), "\"entity_id\":0")
+                format!("{status} {json}")
+                    .replace(&format!("\"entity_id\":{id}"), "\"entity_id\":0")
             })
             .collect();
         states.push((log, imported_rows(pool).await));

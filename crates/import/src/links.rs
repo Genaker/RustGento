@@ -1,6 +1,8 @@
 use crate::csv_parse::ParsedCsv;
 use database::Db;
-use entity::{ProductLink, LINK_TYPE_CROSSSELL, LINK_TYPE_GROUPED, LINK_TYPE_RELATED, LINK_TYPE_UPSELL};
+use entity::{
+    ProductLink, LINK_TYPE_CROSSSELL, LINK_TYPE_GROUPED, LINK_TYPE_RELATED, LINK_TYPE_UPSELL,
+};
 use std::collections::HashMap;
 
 /// Maps each CSV column to the link type it produces. Each column is a
@@ -23,9 +25,13 @@ pub const PRODUCT_LINK_COLUMNS: [(&str, u16); 4] = [
 pub fn link_sku_columns(csv: &ParsedCsv) -> Vec<String> {
     let mut skus = Vec::new();
     for (col_name, _) in PRODUCT_LINK_COLUMNS {
-        let Some(col) = csv.col_index(col_name) else { continue };
+        let Some(col) = csv.col_index(col_name) else {
+            continue;
+        };
         for row in &csv.rows {
-            let Some(val) = csv.field(row, col) else { continue };
+            let Some(val) = csv.field(row, col) else {
+                continue;
+            };
             for sku in val.split(',') {
                 let sku = sku.trim();
                 if !sku.is_empty() {
@@ -40,33 +46,46 @@ pub fn link_sku_columns(csv: &ParsedCsv) -> Vec<String> {
 /// Collects the related_skus/upsell_skus/crosssell_skus/grouped_skus
 /// columns into `ProductLink` rows. `sku_to_id` must already contain any
 /// SKU referenced by these columns (see [`link_sku_columns`]).
-pub fn collect_product_links(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> (Vec<ProductLink>, Vec<String>) {
+pub fn collect_product_links(
+    csv: &ParsedCsv,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Vec<ProductLink>, Vec<String>) {
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
 
-    let active: Vec<(usize, u16)> =
-        PRODUCT_LINK_COLUMNS.iter().filter_map(|(name, link_type)| csv.col_index(name).map(|ci| (ci, *link_type))).collect();
+    let active: Vec<(usize, u16)> = PRODUCT_LINK_COLUMNS
+        .iter()
+        .filter_map(|(name, link_type)| csv.col_index(name).map(|ci| (ci, *link_type)))
+        .collect();
     if active.is_empty() {
         return (rows, warnings);
     }
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&product_id) = sku_to_id.get(sku) else { continue };
+        let Some(&product_id) = sku_to_id.get(sku) else {
+            continue;
+        };
 
         for &(col, link_type) in &active {
-            let Some(val) = csv.field(row, col) else { continue };
+            let Some(val) = csv.field(row, col) else {
+                continue;
+            };
             for (pos, linked_sku) in val.split(',').enumerate() {
                 let linked_sku = linked_sku.trim();
                 if linked_sku.is_empty() {
                     continue;
                 }
                 if linked_sku == sku {
-                    warnings.push(format!("sku={sku}: link column references itself, skipping"));
+                    warnings.push(format!(
+                        "sku={sku}: link column references itself, skipping"
+                    ));
                     continue;
                 }
                 let Some(&linked_id) = sku_to_id.get(linked_sku) else {
-                    warnings.push(format!("sku={sku}: link column references unknown SKU {linked_sku:?}, skipping"));
+                    warnings.push(format!(
+                        "sku={sku}: link column references unknown SKU {linked_sku:?}, skipping"
+                    ));
                     continue;
                 };
                 rows.push(ProductLink {
@@ -85,19 +104,32 @@ pub fn collect_product_links(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) 
 
 /// Upserts buffered product link rows, keyed on Magento's own
 /// (product_id, linked_product_id, link_type_id) uniqueness rule.
-pub async fn flush_product_links(pool: impl Into<Db>, rows: &[ProductLink], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_product_links(
+    pool: impl Into<Db>,
+    rows: &[ProductLink],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if rows.is_empty() {
         return Ok(());
     }
     let pool = pool.into();
-    let rows = pool.upsert_rows(rows, |row| (row.product_id, row.linked_product_id, row.link_type_id));
+    let rows = pool.upsert_rows(rows, |row| {
+        (row.product_id, row.linked_product_id, row.link_type_id)
+    });
     let mut tx = pool.begin().await?;
     for chunk in rows.chunks(batch_size.max(1)) {
         let mut query = tx.query("INSERT INTO catalog_product_link (product_id, linked_product_id, link_type_id, position) ");
         query.push_values(chunk, |values, row| {
-            values.push_bind(row.product_id).push_bind(row.linked_product_id).push_bind(row.link_type_id).push_bind(row.position);
+            values
+                .push_bind(row.product_id)
+                .push_bind(row.linked_product_id)
+                .push_bind(row.link_type_id)
+                .push_bind(row.position);
         });
-        query.on_conflict_update(&["link_type_id", "product_id", "linked_product_id"], &["position"]);
+        query.on_conflict_update(
+            &["link_type_id", "product_id", "linked_product_id"],
+            &["position"],
+        );
         query.execute().await?;
     }
     tx.commit().await
@@ -114,28 +146,38 @@ mod tests {
     #[test]
     fn no_columns_is_a_no_op() {
         let csv = parse("sku,name\nSKU-A,Widget\n");
-        let (rows, warnings) = collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (rows, warnings) =
+            collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(rows.is_empty());
         assert!(warnings.is_empty());
     }
 
     #[test]
     fn all_four_link_types_from_one_row() {
-        let sku_to_id = HashMap::from([("SKU-A".to_string(), 1u64), ("SKU-B".to_string(), 2u64), ("SKU-C".to_string(), 3u64)]);
+        let sku_to_id = HashMap::from([
+            ("SKU-A".to_string(), 1u64),
+            ("SKU-B".to_string(), 2u64),
+            ("SKU-C".to_string(), 3u64),
+        ]);
         let csv = parse(
             "sku,related_skus,upsell_skus,crosssell_skus,grouped_skus\n\
              SKU-A,\"SKU-B,SKU-C\",SKU-B,SKU-C,SKU-B\n",
         );
         let (rows, warnings) = collect_product_links(&csv, &sku_to_id);
         assert!(warnings.is_empty());
-        assert_eq!(rows.len(), 5, "related=2 + upsell=1 + crosssell=1 + grouped=1");
+        assert_eq!(
+            rows.len(),
+            5,
+            "related=2 + upsell=1 + crosssell=1 + grouped=1"
+        );
         assert!(rows.iter().all(|r| r.product_id == 1));
     }
 
     #[test]
     fn unknown_sku_warns_and_is_skipped() {
         let csv = parse("sku,related_skus\nSKU-A,DOES-NOT-EXIST\n");
-        let (rows, warnings) = collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (rows, warnings) =
+            collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(rows.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unknown SKU"));
@@ -144,7 +186,8 @@ mod tests {
     #[test]
     fn self_reference_warns_and_is_skipped() {
         let csv = parse("sku,related_skus\nSKU-A,SKU-A\n");
-        let (rows, warnings) = collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (rows, warnings) =
+            collect_product_links(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(rows.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("references itself"));
@@ -160,26 +203,49 @@ mod tests {
 
     #[tokio::test]
     async fn flush_upserts_on_reimport() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute().await.unwrap();
+        pool.query(
+            "DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')",
+        )
+        .execute()
+        .await
+        .unwrap();
         let a = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-A')")
             .insert_id("entity_id").await.unwrap();
         let b = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-LINK-B')")
             .insert_id("entity_id").await.unwrap();
 
-        let rows = vec![ProductLink { link_id: 0, product_id: a as u32, linked_product_id: b as u32, link_type_id: LINK_TYPE_RELATED, position: 0 }];
+        let rows = vec![ProductLink {
+            link_id: 0,
+            product_id: a as u32,
+            linked_product_id: b as u32,
+            link_type_id: LINK_TYPE_RELATED,
+            position: 0,
+        }];
         flush_product_links(&pool, &rows, 500).await.unwrap();
         flush_product_links(&pool, &rows, 500).await.unwrap();
 
-        let count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_link WHERE product_id = ?")
+        let count: i64 = pool
+            .query("SELECT COUNT(*) FROM catalog_product_link WHERE product_id = ?")
             .bind(a as u32)
             .fetch_scalar()
             .await
             .unwrap();
         assert_eq!(count, 1, "upsert must not duplicate on reimport");
 
-        pool.query("DELETE FROM catalog_product_link WHERE product_id = ?").bind(a as u32).execute().await.unwrap();
-        pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_link WHERE product_id = ?")
+            .bind(a as u32)
+            .execute()
+            .await
+            .unwrap();
+        pool.query(
+            "DELETE FROM catalog_product_entity WHERE sku IN ('RUST-LINK-A', 'RUST-LINK-B')",
+        )
+        .execute()
+        .await
+        .unwrap();
     }
 }

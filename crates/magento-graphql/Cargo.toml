@@ -1,0 +1,21 @@
+[package]
+name = "magento-graphql"
+version = "0.1.0"
+edition = "2021"
+description = "Magento's GraphQL, answered from the database"
+
+[dependencies]
+magento.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+async-graphql-parser = "7"
+async-graphql-value = "7"
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+futures = "0.3"
+
+[dev-dependencies]
+http-body-util = "0.1"

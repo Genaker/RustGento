@@ -3,8 +3,14 @@ use crate::validate::parse_decimal_value;
 use entity::{StockItem, DEFAULT_STOCK_ID};
 use std::collections::HashMap;
 
-pub const STOCK_COLUMNS: [&str; 6] =
-    ["qty", "is_in_stock", "manage_stock", "min_qty", "max_sale_qty", "min_sale_qty"];
+pub const STOCK_COLUMNS: [&str; 6] = [
+    "qty",
+    "is_in_stock",
+    "manage_stock",
+    "min_qty",
+    "max_sale_qty",
+    "min_sale_qty",
+];
 
 fn default_stock_item(product_id: u64) -> StockItem {
     StockItem {
@@ -36,7 +42,10 @@ fn default_stock_item(product_id: u64) -> StockItem {
 ///   is a warning that leaves that one field at its default rather than
 ///   silently coercing the parse failure to zero -- writing 0 for an
 ///   unparseable inventory quantity would look like real data, not an error.
-pub fn collect_stock(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> (Vec<StockItem>, Vec<String>) {
+pub fn collect_stock(
+    csv: &ParsedCsv,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Vec<StockItem>, Vec<String>) {
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
 
@@ -53,7 +62,9 @@ pub fn collect_stock(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> (Vec<
 
     'rows: for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&product_id) = sku_to_id.get(sku) else { continue };
+        let Some(&product_id) = sku_to_id.get(sku) else {
+            continue;
+        };
 
         let mut item = default_stock_item(product_id);
         let mut populated = false;
@@ -150,7 +161,10 @@ mod tests {
         assert!(warnings.is_empty());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].qty, Some(50.0));
-        assert_eq!(rows[0].is_in_stock, 1, "default is_in_stock when not provided");
+        assert_eq!(
+            rows[0].is_in_stock, 1,
+            "default is_in_stock when not provided"
+        );
         assert_eq!(rows[0].stock_id, DEFAULT_STOCK_ID);
     }
 
@@ -176,7 +190,11 @@ mod tests {
         let (rows, warnings) = collect_stock(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(warnings.is_empty());
         assert_eq!(rows.len(), 1, "is_in_stock gate alone is enough");
-        assert_eq!(rows[0].qty, Some(0.0), "left at default since the qty cell was blank");
+        assert_eq!(
+            rows[0].qty,
+            Some(0.0),
+            "left at default since the qty cell was blank"
+        );
     }
 
     #[test]
@@ -185,7 +203,10 @@ mod tests {
         let (rows, warnings) = collect_stock(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert!(warnings.is_empty());
         assert_eq!(rows.len(), 1, "qty gate alone is enough");
-        assert_eq!(rows[0].is_in_stock, 1, "left at default since the cell was blank");
+        assert_eq!(
+            rows[0].is_in_stock, 1,
+            "left at default since the cell was blank"
+        );
     }
 
     #[test]
@@ -224,7 +245,10 @@ mod tests {
         let csv = parse("sku,qty,manage_stock\nSKU-1,10,not-a-number\n");
         let (rows, warnings) = collect_stock(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].manage_stock, 1, "left at default rather than silently coerced to zero");
+        assert_eq!(
+            rows[0].manage_stock, 1,
+            "left at default rather than silently coerced to zero"
+        );
         assert_eq!(warnings.len(), 1);
     }
 
@@ -250,7 +274,10 @@ mod tests {
     fn invalid_qty_warns_and_abandons_the_row() {
         let csv = parse("sku,qty,is_in_stock\nSKU-1,not-a-number,1\n");
         let (rows, warnings) = collect_stock(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
-        assert!(rows.is_empty(), "row should be abandoned when qty is invalid, even though is_in_stock is valid");
+        assert!(
+            rows.is_empty(),
+            "row should be abandoned when qty is invalid, even though is_in_stock is valid"
+        );
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("sku=SKU-1"));
     }
@@ -260,7 +287,10 @@ mod tests {
         let csv = parse("sku,qty,min_qty\nSKU-1,10,not-a-number\n");
         let (rows, warnings) = collect_stock(&csv, &HashMap::from([("SKU-1".to_string(), 1u64)]));
         assert_eq!(rows.len(), 1, "qty gate alone is enough to emit a row");
-        assert_eq!(rows[0].min_qty, 0.0, "invalid min_qty left at default rather than silently set");
+        assert_eq!(
+            rows[0].min_qty, 0.0,
+            "invalid min_qty left at default rather than silently set"
+        );
         assert_eq!(warnings.len(), 1);
     }
 

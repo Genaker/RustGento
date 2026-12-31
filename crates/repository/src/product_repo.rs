@@ -1,5 +1,8 @@
 use crate::attribute_cache::AttributeCodeMap;
-use entity::{Product, ProductDatetime, ProductDecimal, ProductIndexPrice, ProductInt, ProductText, ProductVarchar, StockItem};
+use entity::{
+    Product, ProductDatetime, ProductDecimal, ProductIndexPrice, ProductInt, ProductText,
+    ProductVarchar, StockItem,
+};
 use serde_json::{json, Map, Value};
 
 const DATETIME_FMT: &str = "%Y-%m-%d %H:%M:%S";
@@ -173,7 +176,14 @@ mod tests {
 
     #[test]
     fn seeds_static_fields() {
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[], None, &[]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[],
+            None,
+            &[],
+        );
         assert_eq!(flat["entity_id"], json!(42));
         assert_eq!(flat["sku"], json!("SAMPLE-SKU-0042"));
         assert_eq!(flat["type_id"], json!("simple"));
@@ -184,8 +194,20 @@ mod tests {
     #[test]
     fn overlays_varchar_and_decimal_by_attribute_code() {
         let rows = ProductEavRows {
-            varchar: vec![entity::ProductVarchar { value_id: 1, attribute_id: 100, store_id: 0, entity_id: 42, value: Some("Widget".into()) }],
-            decimal: vec![entity::ProductDecimal { value_id: 2, attribute_id: 200, store_id: 0, entity_id: 42, value: Some(19.99) }],
+            varchar: vec![entity::ProductVarchar {
+                value_id: 1,
+                attribute_id: 100,
+                store_id: 0,
+                entity_id: 42,
+                value: Some("Widget".into()),
+            }],
+            decimal: vec![entity::ProductDecimal {
+                value_id: 2,
+                attribute_id: 200,
+                store_id: 0,
+                entity_id: 42,
+                value: Some(19.99),
+            }],
             ..Default::default()
         };
         let flat = flatten_product(&product(), &rows, &code_map(), &[], None, &[]);
@@ -197,21 +219,59 @@ mod tests {
     fn overlays_text_and_datetime_by_attribute_code() {
         let map = crate::attribute_cache::AttributeCodeMap::build(&[
             entity::EavAttribute {
-                attribute_id: 300, entity_type_id: 4, attribute_code: "description".into(),
-                attribute_model: None, backend_model: None, backend_type: "text".into(), backend_table: None,
-                frontend_model: None, frontend_input: None, frontend_label: None, frontend_class: None,
-                source_model: None, is_required: 0, is_user_defined: 1, default_value: None, is_unique: 0, note: None,
+                attribute_id: 300,
+                entity_type_id: 4,
+                attribute_code: "description".into(),
+                attribute_model: None,
+                backend_model: None,
+                backend_type: "text".into(),
+                backend_table: None,
+                frontend_model: None,
+                frontend_input: None,
+                frontend_label: None,
+                frontend_class: None,
+                source_model: None,
+                is_required: 0,
+                is_user_defined: 1,
+                default_value: None,
+                is_unique: 0,
+                note: None,
             },
             entity::EavAttribute {
-                attribute_id: 400, entity_type_id: 4, attribute_code: "special_from_date".into(),
-                attribute_model: None, backend_model: None, backend_type: "datetime".into(), backend_table: None,
-                frontend_model: None, frontend_input: None, frontend_label: None, frontend_class: None,
-                source_model: None, is_required: 0, is_user_defined: 1, default_value: None, is_unique: 0, note: None,
+                attribute_id: 400,
+                entity_type_id: 4,
+                attribute_code: "special_from_date".into(),
+                attribute_model: None,
+                backend_model: None,
+                backend_type: "datetime".into(),
+                backend_table: None,
+                frontend_model: None,
+                frontend_input: None,
+                frontend_label: None,
+                frontend_class: None,
+                source_model: None,
+                is_required: 0,
+                is_user_defined: 1,
+                default_value: None,
+                is_unique: 0,
+                note: None,
             },
         ]);
         let rows = ProductEavRows {
-            text: vec![entity::ProductText { value_id: 1, attribute_id: 300, store_id: 0, entity_id: 42, value: Some("A nice widget".into()) }],
-            datetime: vec![entity::ProductDatetime { value_id: 2, attribute_id: 400, store_id: 0, entity_id: 42, value: Some(dt("2026-03-05 00:00:00")) }],
+            text: vec![entity::ProductText {
+                value_id: 1,
+                attribute_id: 300,
+                store_id: 0,
+                entity_id: 42,
+                value: Some("A nice widget".into()),
+            }],
+            datetime: vec![entity::ProductDatetime {
+                value_id: 2,
+                attribute_id: 400,
+                store_id: 0,
+                entity_id: 42,
+                value: Some(dt("2026-03-05 00:00:00")),
+            }],
             ..Default::default()
         };
         let flat = flatten_product(&product(), &rows, &map, &[], None, &[]);
@@ -225,8 +285,20 @@ mod tests {
         // tables — the fixed overlay order (varchar -> int -> decimal -> text
         // -> datetime) means int's value should win since it's applied after varchar.
         let rows = ProductEavRows {
-            varchar: vec![entity::ProductVarchar { value_id: 1, attribute_id: 100, store_id: 0, entity_id: 42, value: Some("from varchar".into()) }],
-            int: vec![entity::ProductInt { value_id: 2, attribute_id: 100, store_id: 0, entity_id: 42, value: Some(7) }],
+            varchar: vec![entity::ProductVarchar {
+                value_id: 1,
+                attribute_id: 100,
+                store_id: 0,
+                entity_id: 42,
+                value: Some("from varchar".into()),
+            }],
+            int: vec![entity::ProductInt {
+                value_id: 2,
+                attribute_id: 100,
+                store_id: 0,
+                entity_id: 42,
+                value: Some(7),
+            }],
             ..Default::default()
         };
         let flat = flatten_product(&product(), &rows, &code_map(), &[], None, &[]);
@@ -236,7 +308,13 @@ mod tests {
     #[test]
     fn unknown_attribute_id_falls_back_to_numeric_key() {
         let rows = ProductEavRows {
-            varchar: vec![entity::ProductVarchar { value_id: 1, attribute_id: 999, store_id: 0, entity_id: 42, value: Some("mystery".into()) }],
+            varchar: vec![entity::ProductVarchar {
+                value_id: 1,
+                attribute_id: 999,
+                store_id: 0,
+                entity_id: 42,
+                value: Some("mystery".into()),
+            }],
             ..Default::default()
         };
         let flat = flatten_product(&product(), &rows, &code_map(), &[], None, &[]);
@@ -245,25 +323,55 @@ mod tests {
 
     #[test]
     fn includes_category_ids_and_empty_media_gallery() {
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[1, 2, 3], None, &[]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[1, 2, 3],
+            None,
+            &[],
+        );
         assert_eq!(flat["category_ids"], json!([1, 2, 3]));
         assert_eq!(flat["media_gallery"], json!(Vec::<Value>::new()));
     }
 
     #[test]
     fn stock_item_absent_when_none() {
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[], None, &[]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[],
+            None,
+            &[],
+        );
         assert!(!flat.contains_key("stock_item"));
     }
 
     #[test]
     fn stock_item_present_when_given() {
         let stock = StockItem {
-            item_id: 1, product_id: 42, stock_id: 1, qty: Some(50.0), min_qty: 0.0,
-            is_qty_decimal: 0, backorders: 0, min_sale_qty: 1.0, max_sale_qty: 0.0,
-            is_in_stock: 1, manage_stock: 0, website_id: 0,
+            item_id: 1,
+            product_id: 42,
+            stock_id: 1,
+            qty: Some(50.0),
+            min_qty: 0.0,
+            is_qty_decimal: 0,
+            backorders: 0,
+            min_sale_qty: 1.0,
+            max_sale_qty: 0.0,
+            is_in_stock: 1,
+            manage_stock: 0,
+            website_id: 0,
         };
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[], Some(&stock), &[]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[],
+            Some(&stock),
+            &[],
+        );
         assert_eq!(flat["stock_item"]["qty"], json!(50.0));
         assert_eq!(flat["stock_item"]["is_in_stock"], json!(1));
     }
@@ -271,10 +379,24 @@ mod tests {
     #[test]
     fn index_prices_flattened_as_array() {
         let price = ProductIndexPrice {
-            entity_id: 42, customer_group_id: 0, website_id: 1, tax_class_id: Some(0),
-            price: Some(19.99), final_price: Some(15.99), min_price: Some(15.99), max_price: Some(19.99), tier_price: Some(0.0),
+            entity_id: 42,
+            customer_group_id: 0,
+            website_id: 1,
+            tax_class_id: Some(0),
+            price: Some(19.99),
+            final_price: Some(15.99),
+            min_price: Some(15.99),
+            max_price: Some(19.99),
+            tier_price: Some(0.0),
         };
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[], None, &[price]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[],
+            None,
+            &[price],
+        );
         let prices = flat["index_prices"].as_array().unwrap();
         assert_eq!(prices.len(), 1);
         assert_eq!(prices[0]["customer_group_id"], json!(0));
@@ -283,7 +405,14 @@ mod tests {
 
     #[test]
     fn empty_index_prices_is_empty_array() {
-        let flat = flatten_product(&product(), &ProductEavRows::default(), &code_map(), &[], None, &[]);
+        let flat = flatten_product(
+            &product(),
+            &ProductEavRows::default(),
+            &code_map(),
+            &[],
+            None,
+            &[],
+        );
         assert_eq!(flat["index_prices"], json!(Vec::<Value>::new()));
     }
 }

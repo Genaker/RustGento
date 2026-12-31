@@ -24,7 +24,11 @@ pub fn paginate(total: usize, page_size: i32, current_page: i32) -> Page {
     let start = start.min(total);
     let end = (start + page_size).min(total);
 
-    Page { start, end, total_pages }
+    Page {
+        start,
+        end,
+        total_pages,
+    }
 }
 
 #[cfg(test)]

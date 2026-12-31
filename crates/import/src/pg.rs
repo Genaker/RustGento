@@ -111,15 +111,35 @@ macro_rules! impl_eav_flush_pg_copy {
     };
 }
 
-impl_eav_flush_pg_copy!(copy_varchar, "catalog_product_entity_varchar", "varchar", String);
+impl_eav_flush_pg_copy!(
+    copy_varchar,
+    "catalog_product_entity_varchar",
+    "varchar",
+    String
+);
 impl_eav_flush_pg_copy!(copy_int, "catalog_product_entity_int", "integer", i32);
-impl_eav_flush_pg_copy!(copy_decimal, "catalog_product_entity_decimal", "numeric", f64);
+impl_eav_flush_pg_copy!(
+    copy_decimal,
+    "catalog_product_entity_decimal",
+    "numeric",
+    f64
+);
 impl_eav_flush_pg_copy!(copy_text, "catalog_product_entity_text", "text", String);
-impl_eav_flush_pg_copy!(copy_datetime, "catalog_product_entity_datetime", "timestamp", NaiveDateTime);
+impl_eav_flush_pg_copy!(
+    copy_datetime,
+    "catalog_product_entity_datetime",
+    "timestamp",
+    NaiveDateTime
+);
 
 /// [`crate::import_products`] on Postgres, with a choice of `write_mode`. It
 /// only affects the 5 EAV value-table flushes.
-pub async fn import_products_pg<R: Read>(pool: &PgPool, reader: R, opts: ImportOptions, write_mode: PgWriteMode) -> Result<ImportResult, ImportError> {
+pub async fn import_products_pg<R: Read>(
+    pool: &PgPool,
+    reader: R,
+    opts: ImportOptions,
+    write_mode: PgWriteMode,
+) -> Result<ImportResult, ImportError> {
     run_import(&pool.into(), reader, opts, write_mode).await
 }
 
@@ -135,18 +155,32 @@ mod tests {
     /// shared by the `Insert` and `Copy` mode tests below so both strategies
     /// get identical correctness coverage, not just the default.
     async fn assert_full_pipeline_upserts_correctly(write_mode: PgWriteMode, sku_prefix: &str) {
-        let Some(pool) = crate::test_support_pg::test_pool().await else { return };
+        let Some(pool) = crate::test_support_pg::test_pool().await else {
+            return;
+        };
 
         let csv = SYNTHETIC_CSV.replace("SYN-TEST-", sku_prefix);
-        let delete_sql = format!("DELETE FROM catalog_product_entity WHERE sku LIKE '{sku_prefix}%'");
+        let delete_sql =
+            format!("DELETE FROM catalog_product_entity WHERE sku LIKE '{sku_prefix}%'");
         sqlx::query(&delete_sql).execute(&pool).await.unwrap();
 
-        let result = import_products_pg(&pool, Cursor::new(csv.as_bytes().to_vec()), ImportOptions::default(), write_mode).await.unwrap();
+        let result = import_products_pg(
+            &pool,
+            Cursor::new(csv.as_bytes().to_vec()),
+            ImportOptions::default(),
+            write_mode,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(result.total_rows, 20);
         assert_eq!(result.created, 20, "all synthetic SKUs are new");
         assert_eq!(result.updated, 0);
-        assert!(result.warnings.is_empty(), "warnings: {:?}", result.warnings);
+        assert!(
+            result.warnings.is_empty(),
+            "warnings: {:?}",
+            result.warnings
+        );
         assert_eq!(result.stock_count, 0, "fixture has no stock columns");
         assert!(result.total_eav_rows() > 0);
 
@@ -163,7 +197,14 @@ mod tests {
 
         // Re-running should now report updates, not creates -- same
         // upsert-not-duplicate contract as the MySQL path.
-        let result2 = import_products_pg(&pool, Cursor::new(csv.as_bytes().to_vec()), ImportOptions::default(), write_mode).await.unwrap();
+        let result2 = import_products_pg(
+            &pool,
+            Cursor::new(csv.as_bytes().to_vec()),
+            ImportOptions::default(),
+            write_mode,
+        )
+        .await
+        .unwrap();
         assert_eq!(result2.created, 0);
         assert_eq!(result2.updated, 20);
 
@@ -175,7 +216,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(varchar_row_count, result.eav_counts["varchar"] as i64, "re-import must upsert in place, not duplicate rows");
+        assert_eq!(
+            varchar_row_count, result.eav_counts["varchar"] as i64,
+            "re-import must upsert in place, not duplicate rows"
+        );
 
         sqlx::query(&delete_sql).execute(&pool).await.unwrap();
     }
@@ -192,7 +236,11 @@ mod tests {
 
     #[test]
     fn insert_is_the_default_write_mode() {
-        assert_eq!(PgWriteMode::default(), PgWriteMode::Insert, "Insert must stay the default -- it's the simpler, safer strategy");
+        assert_eq!(
+            PgWriteMode::default(),
+            PgWriteMode::Insert,
+            "Insert must stay the default -- it's the simpler, safer strategy"
+        );
     }
 
     /// The literal ask this module exists for: the same synthetic CSV, run
@@ -209,28 +257,64 @@ mod tests {
     /// insert/cleanup the same way `flush.rs`'s per-test scratch products do.
     #[tokio::test]
     async fn same_synthetic_csv_imports_into_both_mysql_and_postgres() {
-        let Some(mysql_pool) = crate::test_support::test_pool().await else { return };
+        let Some(mysql_pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         if mysql_pool.driver() != database::Driver::MySql {
             return;
         }
-        let Some(pg_pool) = crate::test_support_pg::test_pool().await else { return };
+        let Some(pg_pool) = crate::test_support_pg::test_pool().await else {
+            return;
+        };
 
         let dual_csv = SYNTHETIC_CSV.replace("SYN-TEST-", "SYN-DUAL-");
 
-        mysql_pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'").execute().await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'").execute(&pg_pool).await.unwrap();
+        mysql_pool
+            .query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'")
+            .execute()
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'")
+            .execute(&pg_pool)
+            .await
+            .unwrap();
 
-        let mysql_result = crate::run::import_products(&mysql_pool, Cursor::new(dual_csv.as_bytes().to_vec()), ImportOptions::default()).await.unwrap();
-        let pg_result =
-            import_products_pg(&pg_pool, Cursor::new(dual_csv.as_bytes().to_vec()), ImportOptions::default(), PgWriteMode::default()).await.unwrap();
+        let mysql_result = crate::run::import_products(
+            &mysql_pool,
+            Cursor::new(dual_csv.as_bytes().to_vec()),
+            ImportOptions::default(),
+        )
+        .await
+        .unwrap();
+        let pg_result = import_products_pg(
+            &pg_pool,
+            Cursor::new(dual_csv.as_bytes().to_vec()),
+            ImportOptions::default(),
+            PgWriteMode::default(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(mysql_result.total_rows, pg_result.total_rows);
         assert_eq!(mysql_result.created, pg_result.created);
         assert_eq!(mysql_result.created, 20);
-        assert_eq!(mysql_result.eav_counts["varchar"], pg_result.eav_counts["varchar"]);
-        assert_eq!(mysql_result.eav_counts["decimal"], pg_result.eav_counts["decimal"]);
+        assert_eq!(
+            mysql_result.eav_counts["varchar"],
+            pg_result.eav_counts["varchar"]
+        );
+        assert_eq!(
+            mysql_result.eav_counts["decimal"],
+            pg_result.eav_counts["decimal"]
+        );
 
-        mysql_pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'").execute().await.unwrap();
-        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'").execute(&pg_pool).await.unwrap();
+        mysql_pool
+            .query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'")
+            .execute()
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM catalog_product_entity WHERE sku LIKE 'SYN-DUAL-%'")
+            .execute(&pg_pool)
+            .await
+            .unwrap();
     }
 }

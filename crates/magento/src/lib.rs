@@ -17,6 +17,7 @@ mod cache;
 mod catalog_search;
 mod categories;
 mod cms;
+mod customers;
 mod images;
 mod prices;
 mod products;
@@ -30,7 +31,8 @@ pub use attributes::{Attribute, Attributes, Entity};
 pub use catalog_search::{CatalogSearch, Found, Search, SearchServer};
 pub use categories::Categories;
 pub use cms::Cms;
-pub use images::Images;
+pub use customers::Customers;
+pub use images::{Images, ROLES};
 pub use prices::{money, Prices};
 pub use products::{Parts, Products};
 pub use reviews::Reviews;
@@ -71,6 +73,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Options {
     /// The search engine of the shop; without it the address of Magento's settings is used.
     pub opensearch_url: Option<String>,
+    /// `crypt/key` of Magento's app/etc/env.php: with it the tokens of customers are checked.
+    pub crypt_key: Option<String>,
 }
 
 impl Options {
@@ -79,6 +83,9 @@ impl Options {
             opensearch_url: std::env::var("OPENSEARCH_URL")
                 .ok()
                 .filter(|url| !url.is_empty()),
+            crypt_key: std::env::var("MAGENTO_CRYPT_KEY")
+                .ok()
+                .filter(|key| !key.is_empty()),
         }
     }
 }
@@ -106,6 +113,9 @@ impl Magento {
         }
     }
 
+    pub fn customers(&self) -> Customers<'_> {
+        Customers(self)
+    }
     pub fn stores(&self) -> Stores<'_> {
         Stores(self)
     }

@@ -34,7 +34,10 @@ impl From<PgWriteModeArg> for PgWriteMode {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "gogento-import", about = "Benchmark: import products from CSV into a Magento database on MySQL or Postgres")]
+#[command(
+    name = "gogento-import",
+    about = "Benchmark: import products from CSV into a Magento database on MySQL or Postgres"
+)]
 struct Args {
     /// Path to the CSV file to import.
     #[arg(short, long)]
@@ -79,7 +82,11 @@ async fn main() -> ExitCode {
         }
     };
 
-    let opts = ImportOptions { store_id: args.store, batch_size: args.batch_size, attribute_set_id: args.attribute_set };
+    let opts = ImportOptions {
+        store_id: args.store,
+        batch_size: args.batch_size,
+        attribute_set_id: args.attribute_set,
+    };
 
     let db_config = match args.driver {
         Some(Driver::Mysql) => DatabaseConfig::for_driver(database::Driver::MySql),
@@ -101,7 +108,9 @@ async fn main() -> ExitCode {
     };
     let result = match &pool {
         Db::MySql(_) => import_products(&pool, file, opts).await,
-        Db::Postgres(pg_pool) => import_products_pg(pg_pool, file, opts, args.pg_write_mode.into()).await,
+        Db::Postgres(pg_pool) => {
+            import_products_pg(pg_pool, file, opts, args.pg_write_mode.into()).await
+        }
     };
     let result = match result {
         Ok(r) => r,
@@ -122,7 +131,10 @@ async fn main() -> ExitCode {
         println!("PG write mode:  {:?}", args.pg_write_mode);
     }
     println!("Rows in CSV:    {}", result.total_rows);
-    println!("Products:       {} created, {} updated", result.created, result.updated);
+    println!(
+        "Products:       {} created, {} updated",
+        result.created, result.updated
+    );
     println!(
         "EAV rows:       {} (varchar={} int={} decimal={} text={} datetime={})",
         total_eav,

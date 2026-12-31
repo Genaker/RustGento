@@ -149,7 +149,9 @@ impl std::fmt::Display for DatabaseConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DatabaseConfig::MySql(c) => write!(f, "MySQL at {}:{}/{}", c.host, c.port, c.database),
-            DatabaseConfig::Postgres(c) => write!(f, "Postgres at {}:{}/{}", c.host, c.port, c.database),
+            DatabaseConfig::Postgres(c) => {
+                write!(f, "Postgres at {}:{}/{}", c.host, c.port, c.database)
+            }
         }
     }
 }
@@ -203,7 +205,13 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         // Clear any inherited env vars from the test process so this test is
         // deterministic regardless of the shell it runs in.
-        for k in ["MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASS", "MYSQL_DB"] {
+        for k in [
+            "MYSQL_HOST",
+            "MYSQL_PORT",
+            "MYSQL_USER",
+            "MYSQL_PASS",
+            "MYSQL_DB",
+        ] {
             std::env::remove_var(k);
         }
         let cfg = DbConfig::from_env();
@@ -238,7 +246,13 @@ mod tests {
     #[test]
     fn pg_db_config_defaults() {
         let _guard = ENV_LOCK.lock().unwrap();
-        for k in ["POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASS", "POSTGRES_DB"] {
+        for k in [
+            "POSTGRES_HOST",
+            "POSTGRES_PORT",
+            "POSTGRES_USER",
+            "POSTGRES_PASS",
+            "POSTGRES_DB",
+        ] {
             std::env::remove_var(k);
         }
         let cfg = PgDbConfig::from_env();
@@ -263,10 +277,19 @@ mod tests {
 
     #[tokio::test]
     async fn pg_build_pool_connects_to_the_gogento_postgres_dev_container() {
-        let cfg = PgDbConfig { host: "127.0.0.1".into(), port: 5435, user: "magento".into(), password: "magento".into(), database: "magento".into() };
+        let cfg = PgDbConfig {
+            host: "127.0.0.1".into(),
+            port: 5435,
+            user: "magento".into(),
+            password: "magento".into(),
+            database: "magento".into(),
+        };
         match cfg.build_pool().await {
             Ok(pool) => {
-                let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&pool).await.unwrap();
+                let one: i32 = sqlx::query_scalar("SELECT 1")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
                 assert_eq!(one, 1);
             }
             Err(e) => eprintln!("skipping: cannot connect to gogento-postgres: {e}"),
@@ -278,12 +301,18 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         std::env::remove_var("DB_DRIVER");
         assert_eq!(db_driver(), Ok(Driver::MySql));
-        assert!(matches!(DatabaseConfig::from_env(), Ok(DatabaseConfig::MySql(_))));
+        assert!(matches!(
+            DatabaseConfig::from_env(),
+            Ok(DatabaseConfig::MySql(_))
+        ));
         for name in ["postgres", "postgresql", "Postgres"] {
             std::env::set_var("DB_DRIVER", name);
             assert_eq!(db_driver(), Ok(Driver::Postgres));
         }
-        assert!(matches!(DatabaseConfig::from_env(), Ok(DatabaseConfig::Postgres(_))));
+        assert!(matches!(
+            DatabaseConfig::from_env(),
+            Ok(DatabaseConfig::Postgres(_))
+        ));
         std::env::set_var("DB_DRIVER", "oracle");
         assert!(DatabaseConfig::from_env().is_err());
         std::env::remove_var("DB_DRIVER");
@@ -358,7 +387,10 @@ mod tests {
         };
         match cfg.build_pool().await {
             Ok(pool) => {
-                let one: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&pool).await.unwrap();
+                let one: i64 = sqlx::query_scalar("SELECT 1")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
                 assert_eq!(one, 1);
             }
             Err(e) => eprintln!("skipping: cannot connect to gogento-mysql: {e}"),

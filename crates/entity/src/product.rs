@@ -121,7 +121,9 @@ mod tests {
     use super::*;
 
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
@@ -143,22 +145,46 @@ mod tests {
 
     #[test]
     fn eav_value_tables_round_trip() {
-        let v = ProductVarchar { value_id: 1, attribute_id: 100, store_id: 0, entity_id: 5, value: Some("hello".into()) };
+        let v = ProductVarchar {
+            value_id: 1,
+            attribute_id: 100,
+            store_id: 0,
+            entity_id: 5,
+            value: Some("hello".into()),
+        };
         let json = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<ProductVarchar>(&json).unwrap(), v);
 
-        let i = ProductInt { value_id: 2, attribute_id: 101, store_id: 0, entity_id: 5, value: Some(42) };
+        let i = ProductInt {
+            value_id: 2,
+            attribute_id: 101,
+            store_id: 0,
+            entity_id: 5,
+            value: Some(42),
+        };
         let json = serde_json::to_string(&i).unwrap();
         assert_eq!(serde_json::from_str::<ProductInt>(&json).unwrap(), i);
 
-        let d = ProductDecimal { value_id: 3, attribute_id: 102, store_id: 0, entity_id: 5, value: Some(9.99) };
+        let d = ProductDecimal {
+            value_id: 3,
+            attribute_id: 102,
+            store_id: 0,
+            entity_id: 5,
+            value: Some(9.99),
+        };
         let json = serde_json::to_string(&d).unwrap();
         assert_eq!(serde_json::from_str::<ProductDecimal>(&json).unwrap(), d);
     }
 
     #[test]
     fn eav_value_can_be_null() {
-        let v = ProductVarchar { value_id: 1, attribute_id: 100, store_id: 0, entity_id: 5, value: None };
+        let v = ProductVarchar {
+            value_id: 1,
+            attribute_id: 100,
+            store_id: 0,
+            entity_id: 5,
+            value: None,
+        };
         let json = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<ProductVarchar>(&json).unwrap(), v);
     }

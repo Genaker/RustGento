@@ -21,7 +21,11 @@ pub fn paginate(total_items: usize, requested_page: usize, limit: usize) -> Pagi
     const MAX_PAGES_SHOWN: usize = 5;
     let start_page = max(1, page as isize - MAX_PAGES_SHOWN as isize / 2) as usize;
     let mut end_page = min(total_pages, start_page + MAX_PAGES_SHOWN - 1);
-    let start_page = if end_page - start_page + 1 < MAX_PAGES_SHOWN { max(1, end_page as isize - MAX_PAGES_SHOWN as isize + 1) as usize } else { start_page };
+    let start_page = if end_page - start_page + 1 < MAX_PAGES_SHOWN {
+        max(1, end_page as isize - MAX_PAGES_SHOWN as isize + 1) as usize
+    } else {
+        start_page
+    };
     if end_page < start_page {
         end_page = start_page;
     }

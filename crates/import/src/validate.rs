@@ -4,12 +4,14 @@ use chrono::{NaiveDate, NaiveDateTime};
 /// (base-10, no leading `+`, optional leading `-`) closely enough for CSV
 /// import purposes.
 pub fn parse_int_value(s: &str) -> Result<i32, String> {
-    s.parse::<i32>().map_err(|_| format!("invalid int value {s:?}"))
+    s.parse::<i32>()
+        .map_err(|_| format!("invalid int value {s:?}"))
 }
 
 /// Parses an EAV `decimal`-backend attribute value.
 pub fn parse_decimal_value(s: &str) -> Result<f64, String> {
-    s.parse::<f64>().map_err(|_| format!("invalid decimal value {s:?}"))
+    s.parse::<f64>()
+        .map_err(|_| format!("invalid decimal value {s:?}"))
 }
 
 /// Parses an EAV `datetime`-backend attribute value, accepting either a full
@@ -17,7 +19,9 @@ pub fn parse_decimal_value(s: &str) -> Result<f64, String> {
 /// implied) -- the two formats Magento exports commonly use.
 pub fn parse_datetime_value(s: &str) -> Result<NaiveDateTime, String> {
     NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| d.and_hms_opt(0, 0, 0).unwrap()))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| d.and_hms_opt(0, 0, 0).unwrap())
+        })
         .map_err(|_| format!("invalid datetime value {s:?}"))
 }
 
@@ -54,13 +58,19 @@ mod tests {
     #[test]
     fn parses_full_datetime() {
         let dt = parse_datetime_value("2026-03-05 10:30:00").unwrap();
-        assert_eq!(dt.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-03-05 10:30:00");
+        assert_eq!(
+            dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-03-05 10:30:00"
+        );
     }
 
     #[test]
     fn parses_bare_date_as_midnight() {
         let dt = parse_datetime_value("2026-03-05").unwrap();
-        assert_eq!(dt.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-03-05 00:00:00");
+        assert_eq!(
+            dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-03-05 00:00:00"
+        );
     }
 
     #[test]

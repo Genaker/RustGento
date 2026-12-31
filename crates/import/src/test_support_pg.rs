@@ -15,8 +15,13 @@ const DEFAULT_TEST_DATABASE_URL: &str = "postgres://magento:magento@127.0.0.1:54
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn test_pool() -> Option<PgPool> {
-    let url = std::env::var("GOGENTO_TEST_POSTGRES_URL").unwrap_or_else(|_| DEFAULT_TEST_DATABASE_URL.to_string());
-    match PgPoolOptions::new().acquire_timeout(PROBE_TIMEOUT).connect(&url).await {
+    let url = std::env::var("GOGENTO_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| DEFAULT_TEST_DATABASE_URL.to_string());
+    match PgPoolOptions::new()
+        .acquire_timeout(PROBE_TIMEOUT)
+        .connect(&url)
+        .await
+    {
         Ok(pool) => Some(pool),
         Err(e) => {
             eprintln!("skipping: cannot connect to test database at {url}: {e}");

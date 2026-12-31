@@ -13,11 +13,15 @@ type HmacSha256 = Hmac<Sha256>;
 /// this specific point, since it's about matching an existing client
 /// integration's expectations, not a security review of Go's design.
 pub fn verify(key: &[u8], customer_id: &str, signature_hex: &str) -> bool {
-    let Ok(mut mac) = HmacSha256::new_from_slice(key) else { return false };
+    let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+        return false;
+    };
     mac.update(customer_id.as_bytes());
     let expected = mac.finalize().into_bytes();
 
-    let Ok(provided) = hex::decode(signature_hex) else { return false };
+    let Ok(provided) = hex::decode(signature_hex) else {
+        return false;
+    };
     expected.as_slice().ct_eq(&provided).into()
 }
 

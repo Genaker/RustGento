@@ -18,6 +18,7 @@ members = [
     "crates/api-realtime",
     "crates/web",
     "crates/magento",
+    "crates/magento-graphql",
 ]
 
 [workspace.package]
@@ -42,6 +43,7 @@ config = { path = "crates/config" }
 repository = { path = "crates/repository" }
 import = { path = "crates/import" }
 magento = { path = "crates/magento" }
+magento-graphql = { path = "crates/magento-graphql" }
 
 [[bin]]
 name = "gogento-import"
@@ -68,6 +70,8 @@ import.workspace = true
 anyhow.workspace = true
 api-rest = { path = "crates/api-rest" }
 api-graphql = { path = "crates/api-graphql" }
+magento.workspace = true
+magento-graphql.workspace = true
 api-realtime = { path = "crates/api-realtime" }
 web = { path = "crates/web" }
 axum = "0.8"

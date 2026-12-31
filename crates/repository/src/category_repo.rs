@@ -15,7 +15,10 @@ impl CategoryAttributeMeta {
     pub fn build(attrs: &[EavAttribute]) -> Self {
         let mut by_id = HashMap::with_capacity(attrs.len());
         for a in attrs {
-            let label = a.frontend_label.clone().unwrap_or_else(|| a.attribute_code.clone());
+            let label = a
+                .frontend_label
+                .clone()
+                .unwrap_or_else(|| a.attribute_code.clone());
             by_id.insert(a.attribute_id, (a.attribute_code.clone(), label));
         }
         CategoryAttributeMeta { by_id }
@@ -57,15 +60,24 @@ pub fn flatten_category(
 
     for v in &rows.int {
         let (code, label) = meta.resolve(v.attribute_id);
-        out.insert(code, json!({ "value": v.value, "label": label, "store_id": v.store_id }));
+        out.insert(
+            code,
+            json!({ "value": v.value, "label": label, "store_id": v.store_id }),
+        );
     }
     for v in &rows.varchar {
         let (code, label) = meta.resolve(v.attribute_id);
-        out.insert(code, json!({ "value": v.value, "label": label, "store_id": v.store_id }));
+        out.insert(
+            code,
+            json!({ "value": v.value, "label": label, "store_id": v.store_id }),
+        );
     }
     for v in &rows.text {
         let (code, label) = meta.resolve(v.attribute_id);
-        out.insert(code, json!({ "value": v.value, "label": label, "store_id": v.store_id }));
+        out.insert(
+            code,
+            json!({ "value": v.value, "label": label, "store_id": v.store_id }),
+        );
     }
 
     out
@@ -77,7 +89,9 @@ mod tests {
     use chrono::{DateTime, NaiveDateTime, Utc};
 
     fn dt() -> DateTime<Utc> {
-        NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap().and_utc()
+        NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S")
+            .unwrap()
+            .and_utc()
     }
 
     fn category() -> Category {
@@ -118,7 +132,11 @@ mod tests {
 
     #[test]
     fn seeds_static_fields() {
-        let flat = flatten_category(&category(), &CategoryEavRows::default(), &CategoryAttributeMeta::default());
+        let flat = flatten_category(
+            &category(),
+            &CategoryEavRows::default(),
+            &CategoryAttributeMeta::default(),
+        );
         assert_eq!(flat["entity_id"], json!(2));
         assert_eq!(flat["parent_id"], json!(1));
         assert_eq!(flat["path"], json!("1/2"));
@@ -129,7 +147,13 @@ mod tests {
     fn varchar_value_includes_label_and_store_id() {
         let meta = CategoryAttributeMeta::build(&[attr(50, "name", Some("Category Name"))]);
         let rows = CategoryEavRows {
-            varchar: vec![CategoryVarchar { value_id: 1, attribute_id: 50, store_id: 1, entity_id: 2, value: Some("Shirts".into()) }],
+            varchar: vec![CategoryVarchar {
+                value_id: 1,
+                attribute_id: 50,
+                store_id: 1,
+                entity_id: 2,
+                value: Some("Shirts".into()),
+            }],
             ..Default::default()
         };
         let flat = flatten_category(&category(), &rows, &meta);
@@ -142,7 +166,13 @@ mod tests {
     fn label_falls_back_to_attribute_code_when_no_frontend_label() {
         let meta = CategoryAttributeMeta::build(&[attr(51, "is_active", None)]);
         let rows = CategoryEavRows {
-            int: vec![CategoryInt { value_id: 1, attribute_id: 51, store_id: 0, entity_id: 2, value: Some(1) }],
+            int: vec![CategoryInt {
+                value_id: 1,
+                attribute_id: 51,
+                store_id: 0,
+                entity_id: 2,
+                value: Some(1),
+            }],
             ..Default::default()
         };
         let flat = flatten_category(&category(), &rows, &meta);
@@ -152,7 +182,13 @@ mod tests {
     #[test]
     fn unknown_attribute_id_falls_back_to_numeric_code_and_label() {
         let rows = CategoryEavRows {
-            text: vec![CategoryText { value_id: 1, attribute_id: 777, store_id: 0, entity_id: 2, value: Some("desc".into()) }],
+            text: vec![CategoryText {
+                value_id: 1,
+                attribute_id: 777,
+                store_id: 0,
+                entity_id: 2,
+                value: Some("desc".into()),
+            }],
             ..Default::default()
         };
         let flat = flatten_category(&category(), &rows, &CategoryAttributeMeta::default());
@@ -164,8 +200,20 @@ mod tests {
     fn text_overlay_after_int_and_varchar_on_collision() {
         let meta = CategoryAttributeMeta::build(&[attr(60, "description", Some("Description"))]);
         let rows = CategoryEavRows {
-            int: vec![CategoryInt { value_id: 1, attribute_id: 60, store_id: 0, entity_id: 2, value: Some(0) }],
-            text: vec![CategoryText { value_id: 2, attribute_id: 60, store_id: 0, entity_id: 2, value: Some("final value".into()) }],
+            int: vec![CategoryInt {
+                value_id: 1,
+                attribute_id: 60,
+                store_id: 0,
+                entity_id: 2,
+                value: Some(0),
+            }],
+            text: vec![CategoryText {
+                value_id: 2,
+                attribute_id: 60,
+                store_id: 0,
+                entity_id: 2,
+                value: Some("final value".into()),
+            }],
             ..Default::default()
         };
         let flat = flatten_category(&category(), &rows, &meta);

@@ -14,6 +14,8 @@ chrono-tz = "0.10"
 thiserror.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
 md5 = "0.7"
 html-escape = "0.2"
 futures = "0.3"
