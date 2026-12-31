@@ -77,7 +77,11 @@ impl Categories<'_> {
                     );
                 }
                 if step > 0 && node["is_active"] == true {
-                    children.entry(row.int("parent_id")).or_default().push(id);
+                    // a category that was asked together with its parent comes on two levels
+                    let known = children.entry(row.int("parent_id")).or_default();
+                    if !known.contains(&id) {
+                        known.push(id);
+                    }
                 }
                 nodes.insert(id, node);
             }

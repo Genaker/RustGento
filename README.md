@@ -6,7 +6,11 @@
 
 **Works with MySQL and [Postgres](#postgres--postgento).**
 
-A Rust-native Magento catalog API: a REST + GraphQL server backed by a
+**Magento's GraphQL and a whole shop in Rust.** `/graphql` answers the catalog queries of Magento's own schema from the
+database, with the same answers as Magento, and the storefront shows the catalog, search, cart, checkout and the
+customer's account as plain HTML pages. See [Magento's GraphQL](#magentos-graphql) and [The storefront](#the-storefront).
+
+Under them, a Rust-native Magento catalog API: a REST + GraphQL server backed by a
 flattened EAV (entity-attribute-value) read model, a high-throughput bulk
 CSV product importer, and an HMAC-gated realtime price/inventory API. Built
 on `axum`, `sqlx`, and `async-graphql` against a Magento
@@ -50,10 +54,15 @@ pipeline, and REST/GraphQL/realtime APIs on top.
   (`magentoProducts`/`magentoCategories` with base64 entity UIDs),
   multi-source store-ID resolution (header, GraphQL variable, or query
   param)
+- **`magento`** — a library with one struct per feature of Magento: stores, attributes, prices of a customer group,
+  stock, pictures, categories, products of every type, variants, reviews, CMS, URL rewrites, search and customer
+  tokens. Everything is read in batches, on MySQL and Postgres alike
+- **`magento-graphql`** — Magento's own GraphQL schema on `/graphql`, answered by the library
+- **`storefront`** — the shop: catalog, search, cart, checkout and account, see [The storefront](#the-storefront)
 - **`api-realtime`** — a small HMAC-signed API for price/inventory lookups
   meant for latency-sensitive callers (checkout, cart) that don't want the
   overhead of a full GraphQL round trip
-- **`web`** — server-rendered storefront: a homepage (hero slider, live
+- **`web`** — the first, catalog-only pages, kept behind `STOREFRONT=classic`: a homepage (hero slider, live
   catalog stats), category listing with pagination, product detail with
   breadcrumbs/gallery/price-index table, and full-text product search
   (SKU + name) -- plus a desktop dropdown menu and mobile slide-out menu,
@@ -93,6 +102,88 @@ curl -X POST -H 'Content-Type: application/json' \
 curl 'http://localhost:8080/api/realtime/stock?sku=<sku>'
 ```
 
+## Magento's GraphQL
+
+`POST /graphql` (and `GET /graphql?query=`) takes the queries that a Magento storefront sends and answers them from the
+database, without PHP:
+
+| Query | What it gives |
+|---|---|
+| `products` | search by text, filters, sort, pages, `aggregations` (the filters of layered navigation), `sort_fields`; simple, configurable (options and variants), grouped, bundle, virtual and downloadable products with prices of the customer's group, stock, pictures, categories, reviews, related and up-sell products |
+| `categories`, `categoryList` | the category tree with breadcrumbs and product counts |
+| `route` | what a URL is: a product, a category, a CMS page or a redirect |
+| `cmsPage`, `cmsBlocks` | CMS content |
+| `storeConfig`, `availableStores`, `currency` | the store views and their currencies |
+
+The headers are Magento's: `Store` for the store view, `Authorization: Bearer` with a customer token for the prices of
+the customer's group (needs `MAGENTO_CRYPT_KEY`), `Content-Currency`.
+
+RustGento answers only what it answers exactly as Magento does. A query is validated against Magento's schema, and
+only the selected fields are computed. Everything else is said openly, never guessed:
+
+- a mutation or a field that is not answered here (cart, checkout, customer) gets `{"errors": ...}` and the header
+  `x-rustgento-left`; with `MAGENTO_FALLBACK=1` and `MAGENTO_GRAPHQL_URL` such a request is passed to Magento and its
+  answer is returned, so one address serves the whole schema;
+- a query that is not valid in Magento's schema goes to RustGento's own schema (`products`, `categoryTree`,
+  `magentoProducts`, ...), as before.
+
+The answers were compared field by field with a second implementation that was itself checked against a real Magento:
+207 questions (every product type, filters, sorts, pages, search, routes, CMS, store views), 0 differences, on MySQL and
+on Postgres.
+
+## The storefront
+
+A shop of plain HTML pages on the root of the server: home page, categories with filters, sort and pages, search,
+product pages (simple, configurable with swatches of options, grouped), CMS pages, `robots.txt` and `sitemap.xml`,
+cart with coupons, a checkout of two steps, login, registration and the customer's orders.
+
+- **The catalog comes from the database and from Magento's search index** (OpenSearch or Elasticsearch, as Magento
+  itself) through the `magento` library, a page takes a few queries and no PHP.
+- **Cart, checkout and account go through Magento's own GraphQL** (`MAGENTO_GRAPHQL_URL`), so prices, taxes, cart
+  rules, stock and orders are Magento's, and the order appears in Magento's admin as any other. Without the address
+  the shop is a catalog without a cart.
+- **Payments**: the offline methods (check or money order, bank transfer, cash on delivery, free). Another method is
+  one implementation of the `Payment` trait given to `Shop::with`.
+- **The pages are small**: one stylesheet of 9 KB, HTMX and a script of 3 KB. Every form works without JavaScript.
+- **A theme of your own**: `STOREFRONT_THEME` is a folder with `templates/` and `static/`; a file there replaces the
+  built-in one of the same name (templates are [MiniJinja](https://github.com/mitsuhiko/minijinja), read at start).
+- **Security**: cookies are `HttpOnly` and `SameSite=Lax`, a form sent from another site is refused, the order is
+  placed only for the total that the customer has seen, and a customer token is checked with Magento's key.
+
+```bash
+MAGENTO_GRAPHQL_URL=https://shop.example/graphql MAGENTO_CRYPT_KEY=... STOREFRONT_URL=https://new.shop.example \
+  OPENSEARCH_URL=http://127.0.0.1:9200 ./target/release/gogento-server
+```
+
+### How fast the pages are
+
+The same page from Magento's own Luma theme (the open source build Mage-OS, on MySQL) and from RustGento. One Mac, the
+demo store with 2,046 products, Magento in production mode on php-fpm with opcache and 8 processes and without full
+page cache, RustGento as one release build and no page cache either. The time is the median of 11 requests. "Pages per
+second": how many pages the server sends in a second while 8 visitors ask at once.
+
+| MySQL 8.4 | Luma | RustGento | | Luma, pages per second | RustGento, pages per second | Luma HTML | RustGento HTML |
+|---|---|---|---|---|---|---|---|
+| Home page | 56 ms | 8 ms | 7x | 95/s | 454/s | 108 KB | 7 KB |
+| Category, 12 products and filters | 202 ms | 19 ms | 11x | 23/s | 185/s | 241 KB | 20 KB |
+| Category with a filter | 315 ms | 18 ms | 17x | 16/s | 179/s | 241 KB | 14 KB |
+| Configurable product | 135 ms | 26 ms | 5x | 37/s | 225/s | 105 KB | 13 KB |
+| Search | 221 ms | 19 ms | 12x | 18/s | 206/s | 184 KB | 17 KB |
+| CMS page | 53 ms | 2 ms | 26x | 102/s | 3,683/s | 35 KB | 3 KB |
+
+| RustGento on Postgres | | Pages per second |
+|---|---|---|
+| Home page | 7 ms | 483/s |
+| Category, 12 products and filters | 16 ms | 247/s |
+| Category with a filter | 13 ms | 290/s |
+| Configurable product | 31 ms | 287/s |
+| Search | 13 ms | 263/s |
+| CMS page | 2 ms | 3,465/s |
+
+Most of a catalog page's time is the search engine and the database, not Rust: a category asks OpenSearch for the
+products and the filters and the database for what the cards show. A search engine that is busy for a moment (429 or
+503) is asked again, twice at most, before the page gives up.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -103,7 +194,15 @@ curl 'http://localhost:8080/api/realtime/stock?sku=<sku>'
 | `PORT` | `8080` | HTTP listen port |
 | `AUTH_TYPE` | `basic` | `basic` (uses `API_USER`/`API_PASS`) or `key` (uses `API_KEY`, checked via `X-API-Key` or `Authorization: Bearer`) |
 | `PRODUCT_FLAT_CACHE` | `on` | Set to `off` to bypass the in-process flattened-product cache entirely (useful for benchmarking cold-path latency) |
-| `MAGENTO_CRYPT_KEY` | unset | HMAC key for the realtime API's signed endpoint; when unset, that endpoint's signature check is skipped entirely |
+| `MAGENTO_CRYPT_KEY` | unset | Magento's `crypt/key` from `app/etc/env.php`: checks customer tokens (prices of the customer's group, login in the storefront) and signs the realtime API's endpoint; when unset, there is no login and that endpoint's signature check is skipped |
+| `OPENSEARCH_URL` | unset | Magento's OpenSearch or Elasticsearch, the one that Magento indexes, for categories, search and filters; without the variable the address in Magento's settings is used |
+| `MAGENTO_GRAPHQL_URL` | unset | Magento's own `/graphql`: the storefront's cart, checkout and account, and the fallback of `/graphql` |
+| `MAGENTO_FALLBACK` | unset | `1`: `/graphql` passes to Magento what it does not answer itself |
+| `STOREFRONT` | unset | `classic` shows the first, catalog-only pages instead of the shop |
+| `STOREFRONT_URL` | unset | The public address of the shop, for canonical links and the sitemap |
+| `STOREFRONT_STORE` | default store view | The code of the store view that the shop shows |
+| `STOREFRONT_THEME` | built-in | A folder with `templates/` and `static/` of your own |
+| `STOREFRONT_SECURE_COOKIE` | on | `0` allows cookies over plain HTTP, for a computer of a developer |
 | `RUST_LOG` | unset | Standard `tracing`/`env_logger`-style log-level filter |
 
 ## Postgres / PostGento
@@ -215,8 +314,8 @@ POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5435 \
 | POST | `/api/stock/import` | bulk JSON stock upsert |
 | GET | `/api/realtime/price`, `/stock`, `/tier-prices`, `/price-inventory` | the last is HMAC-gated when `MAGENTO_CRYPT_KEY` is set |
 
-**GraphQL** (`/graphql`, unauthenticated, playground at `/playground`):
-`products`, `product`, `categories`, `category`, `categoryTree`,
+**GraphQL** (`/graphql`, unauthenticated, playground at `/playground`): Magento's schema, see
+[Magento's GraphQL](#magentos-graphql). RustGento's own schema answers on the same address: `products`, `product`, `categories`, `category`, `categoryTree`,
 `magentoCategories`, `magentoProducts`, plus stubbed `search` and
 `_extension` fields kept for schema-shape completeness.
 
@@ -239,6 +338,10 @@ cargo test --workspace
 GitHub runs all tests for every push and pull request (`.github/workflows/tests.yml`): on MySQL 8.4, on Postgres 18, and a
 comparison of both, with the same Magento demo store in each. The store can be downloaded for tests on your computer:
 [demo-store](https://github.com/Genaker/postgento/releases/tag/demo-store).
+
+Magento's GraphQL and the storefront have their own tests on that demo store (`COMPARE_MYSQL_URL` and
+`COMPARE_POSTGRES_URL`, skipped without them): every query on both databases with the same answer, and the whole shop,
+from a category with filters to the number of the order, with a small Magento of the test in place of the real one.
 
 Unit tests cover all pure logic (CSV parsing, EAV flattening, stock/price
 value bucketing and validation, pagination math, HMAC signing). DB-touching
@@ -577,8 +680,9 @@ cargo run --release --bin gogento-import -- --driver mysql --file perf_10k_produ
   pricing to `catalog_product_entity_tier_price`, but the realtime
   `/tier-prices` endpoint hasn't been wired up to read it yet and still
   always returns an empty list.
-- **No full-text/Elasticsearch search.** The GraphQL `search` field is
-  present for schema-shape completeness but always returns an empty result.
+- **Cart, checkout and customers need Magento.** The storefront sends them to Magento's GraphQL, and `/graphql`
+  answers the catalog queries only (the rest with `MAGENTO_FALLBACK=1`).
+- **The storefront has no card payments yet**, and no address book, wish list, compare or forgotten password pages.
 - **No cron, extension registry, or RBAC enforcement.** These exist as
   scaffolding elsewhere but aren't part of this project's scope.
 - **No image file download.** Gallery import writes and links the DB rows
@@ -588,9 +692,5 @@ cargo run --release --bin gogento-import -- --driver mysql --file perf_10k_produ
   Redis cache layer some Magento-adjacent services use aren't implemented
   here — caching is a simple in-process, per-store map with no TTL or
   eviction.
-- **Custom options, downloadable, bundle, and configurable products are
-  import-only**, same caveat as tier pricing: the CSV importer writes all
-  of them correctly, but the REST/GraphQL read APIs haven't been extended
-  to surface bundle selections, custom option choices, downloadable links,
-  or configurable variations in their responses yet -- they still return
-  the same flat product shape as a simple product.
+- **The REST API and RustGento's own GraphQL schema show a flat product**: variants of a configurable product, bundle
+  selections and grouped products are in Magento's schema on `/graphql` and in the storefront.

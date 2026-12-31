@@ -18,6 +18,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 futures = "0.3"
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio.workspace = true
 database.workspace = true
 http-body-util = "0.1"

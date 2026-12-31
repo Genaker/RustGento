@@ -553,3 +553,127 @@ async fn an_order_from_the_cart_to_the_thanks() {
         );
     }
 }
+
+/// A guest and a new customer buy in the Rust shop, a real Magento takes the orders.
+/// Needs `MAGENTO_GRAPHQL_URL` and `MAGENTO_CRYPT_KEY` of the Magento on `COMPARE_MYSQL_URL`.
+#[tokio::test]
+async fn magento_takes_the_orders() {
+    let (Ok(magento_url), Ok(_), Ok(mysql)) = (
+        std::env::var("MAGENTO_GRAPHQL_URL"),
+        std::env::var("MAGENTO_CRYPT_KEY"),
+        std::env::var("COMPARE_MYSQL_URL"),
+    ) else {
+        eprintln!(
+            "skipped: MAGENTO_GRAPHQL_URL, MAGENTO_CRYPT_KEY and COMPARE_MYSQL_URL are not set"
+        );
+        return;
+    };
+    let db = Db::connect(&mysql, Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("cannot connect: {e}"));
+    let settings = Settings {
+        magento_url,
+        public_url: SHOP.into(),
+        store: String::new(),
+        theme: String::new(),
+        secure_cookie: false,
+    };
+    let magento = Arc::new(magento::Magento::new(db, magento::Options::from_env()));
+    let shop = storefront::router(Shop::new(magento, settings).unwrap());
+    let address = "firstname=Ann&lastname=Lee&street=1+Main+St&city=Austin&country=US&region=57&postcode=78701&telephone=5125550100";
+    let field = |page: &Page, name: &str| {
+        let from = page
+            .text
+            .find(&format!(r#"name="{name}" value=""#))
+            .unwrap_or_else(|| panic!("no {name} in {}", page.text));
+        let value = &page.text[from + name.len() + 15..];
+        value[..value.find('"').unwrap()].replace("&#x2f;", "/")
+    };
+
+    // a guest: a simple and a configurable product
+    let mut guest = Browser {
+        shop: shop.clone(),
+        cookies: BTreeMap::new(),
+    };
+    guest.post("/checkout/cart", "sku=24-MB01&quantity=2").await;
+    guest.post("/checkout/cart", "sku=MH01&quantity=1&option_color=Y29uZmlndXJhYmxlLzkzLzQ5&option_size=Y29uZmlndXJhYmxlLzE0NC8xNjc%3D").await;
+    let cart = guest.get("/checkout/cart").await;
+    assert!(
+        cart.text.contains("Joust Duffle Bag")
+            && cart.text.contains("Chaz Kangeroo Hoodie")
+            && cart.text.contains("Black"),
+        "{}",
+        cart.text
+    );
+    let to = guest
+        .post("/checkout", &format!("email=guest%40example.com&{address}"))
+        .await
+        .to;
+    assert_eq!(to, "/checkout/payment");
+    let payment = guest.get("/checkout/payment").await;
+    let order = format!(
+        "shipping={}&payment=checkmo&total={}",
+        field(&payment, "shipping"),
+        field(&payment, "total")
+    );
+    assert_eq!(
+        guest.post("/checkout/order", &order).await.to,
+        "/checkout/success",
+        "a guest's order"
+    );
+    let thanks = guest.get("/checkout/success").await;
+    assert!(
+        thanks.text.contains("Thank you for your order"),
+        "{}",
+        thanks.text
+    );
+
+    // a new customer: the order is in the account
+    let mut customer = Browser {
+        shop,
+        cookies: BTreeMap::new(),
+    };
+    let email = format!("rust{}%40example.com", std::process::id());
+    let registered = customer
+        .post(
+            "/customer/account/create",
+            &format!("firstname=Rust&lastname=Gento&email={email}&password=Rust-Gento-12345"),
+        )
+        .await;
+    assert_eq!(registered.to, "/customer/account", "{}", registered.text);
+    assert!(customer
+        .get("/customer/account")
+        .await
+        .text
+        .contains("No orders yet."));
+    customer
+        .post("/checkout/cart", "sku=24-MB01&quantity=1")
+        .await;
+    assert_eq!(
+        customer.post("/checkout", address).await.to,
+        "/checkout/payment",
+        "a customer needs no e-mail"
+    );
+    let payment = customer.get("/checkout/payment").await;
+    let order = format!(
+        "shipping={}&payment=checkmo&total={}",
+        field(&payment, "shipping"),
+        field(&payment, "total")
+    );
+    assert_eq!(
+        customer.post("/checkout/order", &order).await.to,
+        "/checkout/success",
+        "a customer's order"
+    );
+    let account = customer.get("/customer/account").await;
+    assert!(
+        !account.text.contains("No orders yet."),
+        "the order is in the account: {}",
+        account.text
+    );
+    assert_eq!(customer.post("/customer/account/logout", "").await.to, "/");
+    assert_eq!(
+        customer.get("/customer/account").await.to,
+        "/customer/account/login"
+    );
+}

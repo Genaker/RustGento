@@ -11,6 +11,11 @@ const STOP_WORDS: [&str; 33] = [
     "these", "they", "this", "to", "was",
 ];
 const MORE_STOP_WORDS: [&str; 2] = ["will", "with"];
+/// How long to wait before a busy search engine is asked again.
+const BUSY: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(40),
+    std::time::Duration::from_millis(160),
+];
 const STEPS: [i64; 6] = [1, 10, 100, 1000, 10000, 100000];
 
 /// Elasticsearch or OpenSearch of the shop: the address is
@@ -18,16 +23,13 @@ const STEPS: [i64; 6] = [1, 10, 100, 1000, 10000, 100000];
 pub struct SearchServer<'a>(pub &'a Magento);
 
 impl SearchServer<'_> {
+    /// A busy engine (429 or 503) is asked again, twice at most: it is busy for a moment, the page is not.
     pub async fn ask(&self, store: &Store, body: &Value) -> Result<Value> {
         let url = self.address(store).await?;
-        let answer = self
-            .0
-            .http
-            .post(url)
-            .json(body)
-            .send()
-            .await
-            .map_err(|problem| {
+        let mut tries = 0;
+        loop {
+            let sent = self.0.http.post(&url).json(body).send().await;
+            let answer = sent.map_err(|problem| {
                 let kind = if problem.is_timeout() {
                     "timeout"
                 } else if problem.is_connect() {
@@ -37,16 +39,22 @@ impl SearchServer<'_> {
                 };
                 Error::not_answered(format!("search engine: {kind}"))
             })?;
-        if answer.status() != 200 {
-            return Err(Error::not_answered(format!(
-                "search engine answered {}",
-                answer.status().as_u16()
-            )));
+            let status = answer.status().as_u16();
+            if matches!(status, 429 | 503) && tries < BUSY.len() {
+                tokio::time::sleep(BUSY[tries]).await;
+                tries += 1;
+                continue;
+            }
+            if status != 200 {
+                return Err(Error::not_answered(format!(
+                    "search engine answered {status}"
+                )));
+            }
+            return answer
+                .json()
+                .await
+                .map_err(|_| Error::not_answered("search engine: not JSON"));
         }
-        answer
-            .json()
-            .await
-            .map_err(|_| Error::not_answered("search engine: not JSON"))
     }
 
     async fn address(&self, store: &Store) -> Result<String> {

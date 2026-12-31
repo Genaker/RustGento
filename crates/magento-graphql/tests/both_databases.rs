@@ -3,6 +3,9 @@
 //!
 //!     COMPARE_MYSQL_URL=mysql://user:pass@host:3306/magento
 //!     COMPARE_POSTGRES_URL=postgres://user:pass@host:5432/magento
+//!
+//! With `MAGENTO_GRAPHQL_URL`, the address of a real Magento on the MySQL database,
+//! the same answers are compared with Magento's own.
 use database::Db;
 use magento_graphql::{Failure, GraphQL, Visitor};
 use serde_json::{json, Value};
@@ -26,6 +29,13 @@ const QUERIES: &[&str] = &[
     "{ cmsPage(identifier: \"about-us\") { identifier title content_heading meta_description } cmsBlocks(identifiers: [\"footer_links_block\"]) { items { identifier title } } }",
 ];
 
+const URLS: [&str; 4] = [
+    "joust-duffle-bag.html",
+    "gear/bags.html",
+    "about-us",
+    "nothing-here",
+];
+
 async fn answers() -> Option<[Vec<Value>; 2]> {
     let (Ok(mysql), Ok(postgres)) = (
         std::env::var("COMPARE_MYSQL_URL"),
@@ -42,19 +52,11 @@ async fn answers() -> Option<[Vec<Value>; 2]> {
         let name = db.driver().name();
         let server = GraphQL::new(Arc::new(magento::Magento::new(
             db,
-            magento::Options {
-                opensearch_url: None,
-                crypt_key: None,
-            },
+            magento::Options::from_env(),
         )));
         let mut answers = Vec::new();
         for query in QUERIES {
-            for url in [
-                "joust-duffle-bag.html",
-                "gear/bags.html",
-                "about-us",
-                "nothing-here",
-            ] {
+            for url in URLS {
                 let request = json!({"query": query, "variables": {"url": url}});
                 let visitor = Visitor {
                     store: None,
@@ -120,10 +122,7 @@ async fn what_is_not_answered_here_is_said() {
         .unwrap_or_else(|e| panic!("cannot connect: {e}"));
     let server = GraphQL::new(Arc::new(magento::Magento::new(
         db,
-        magento::Options {
-            opensearch_url: None,
-            crypt_key: None,
-        },
+        magento::Options::from_env(),
     )));
     let ask = |query: &'static str| {
         let server = &server;
@@ -160,4 +159,63 @@ fn without_host(answer: &Value) -> String {
         kept.truncate(kept.rfind("http").unwrap_or(kept.len()));
         kept + "/media/" + part
     })
+}
+
+#[tokio::test]
+async fn the_same_as_magento() {
+    let Ok(magento) = std::env::var("MAGENTO_GRAPHQL_URL") else {
+        eprintln!("skipped: MAGENTO_GRAPHQL_URL is not set");
+        return;
+    };
+    let Some([mysql, _]) = answers().await else {
+        return;
+    };
+    let http = reqwest::Client::new();
+    let mut mine = mysql.iter();
+    for query in QUERIES {
+        for url in URLS {
+            let request = json!({"query": query, "variables": {"url": url}});
+            let sent = http.post(&magento).json(&request).send().await;
+            let theirs: Value = sent.expect("Magento answers").json().await.expect("JSON");
+            assert!(
+                theirs["errors"].is_null(),
+                "Magento: {}\n{query}",
+                theirs["errors"]
+            );
+            assert_eq!(
+                sorted(mine.next().unwrap()),
+                sorted(&theirs["data"]),
+                "{query} with {url}"
+            );
+            if !query.contains("$url") {
+                break;
+            }
+        }
+    }
+}
+
+/// The answer with the filters and their options in one order (Magento gives them in the order of its search
+/// engine's answer), and every number as a float: `52` of PHP is `52.0` here, one number in JSON.
+fn sorted(answer: &Value) -> Value {
+    let mut answer = answer.clone();
+    let filters = answer.pointer_mut("/products/aggregations");
+    if let Some(filters) = filters.and_then(Value::as_array_mut) {
+        for filter in filters.iter_mut() {
+            if let Some(options) = filter["options"].as_array_mut() {
+                options.sort_by_key(|option| option["value"].to_string());
+            }
+        }
+        filters.sort_by_key(|filter| filter["attribute_code"].to_string());
+    }
+    floats(&mut answer);
+    answer
+}
+
+fn floats(value: &mut Value) {
+    match value {
+        Value::Number(number) => *value = json!(number.as_f64()),
+        Value::Array(items) => items.iter_mut().for_each(floats),
+        Value::Object(fields) => fields.values_mut().for_each(floats),
+        _ => {}
+    }
 }
