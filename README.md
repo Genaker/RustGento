@@ -343,6 +343,10 @@ Magento's GraphQL and the storefront have their own tests on that demo store (`C
 `COMPARE_POSTGRES_URL`, skipped without them): every query on both databases with the same answer, and the whole shop,
 from a category with filters to the number of the order, with a small Magento of the test in place of the real one.
 
+A second job on GitHub installs a real Magento 2.4.9 on the demo store (`tests/magento/install.sh`) and runs the same
+tests against it (`MAGENTO_GRAPHQL_URL`, `MAGENTO_CRYPT_KEY`): the answers of `/graphql` must be Magento's own, and a
+guest and a new customer buy in the Rust shop while Magento takes the orders.
+
 Unit tests cover all pure logic (CSV parsing, EAV flattening, stock/price
 value bucketing and validation, pagination math, HMAC signing). DB-touching
 integration tests connect to a live database seeded by GoGento — default

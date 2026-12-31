@@ -148,6 +148,17 @@ jobs:
           key: magento-${{ env.MAGENTO_VERSION }}
       - name: Magento on the MySQL one
         run: bash tests/magento/install.sh
+      # Magento has indexed the catalog under its own index name; the Postgres copy of the store reads the same index
+      - name: The Postgres store reads the search index of this Magento
+        run: |
+          mysql="docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot -N $DB_NAME"
+          psql="docker exec -i ${{ job.services.postgres.id }} psql -q -v ON_ERROR_STOP=1 -U magento $DB_NAME"
+          for path in catalog/search/engine catalog/search/opensearch_index_prefix; do
+            value=$($mysql -e "SELECT value FROM core_config_data WHERE path = '$path' AND scope = 'default'")
+            echo "$path = $value"
+            $psql -c "DELETE FROM core_config_data WHERE path = '$path'"
+            [ -z "$value" ] || $psql -c "INSERT INTO core_config_data (scope, scope_id, path, value) VALUES ('default', 0, '$path', '$value')"
+          done
       - name: Start Magento
         run: |
           (cd $MAGENTO_DIR && PHP_CLI_SERVER_WORKERS=4 nohup php -S 127.0.0.1:8080 -t pub phpserver/router.php > /tmp/php.log 2>&1 &)
