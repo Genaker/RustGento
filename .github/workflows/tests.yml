@@ -97,7 +97,7 @@ jobs:
         run: |
           cargo test --locked -p magento --test memory -- --nocapture 2>&1 | tee memory.log
           ! grep "skipped:" memory.log
-          grep "test result: ok. 4 passed" memory.log
+          grep "test result: ok. 5 passed" memory.log
 
   # A real Magento on the demo store: RustGento has to answer what Magento answers, and to sell through it
   magento:
