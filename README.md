@@ -219,7 +219,7 @@ have it; to clear a tag it reads the list and deletes what is in it. RustGento a
 lists of Magento, and that is all: Magento does the rest. One class knows how Magento's cache looks in Redis, in
 both of its formats: `MagentoRedisCache` (`crates/magento/src/magento_redis_cache.rs`) writes an entry under
 Magento's tags and says whether it is still there. `Marks` uses it for products and categories. With the whole
-demo catalog followed this way (6,257 small entries in Redis) the pages are as fast as without it: 1,550 product
+demo catalog followed this way (6,257 small keys in Redis) the pages are as fast as without it: 1,550 product
 pages and 1,170 category pages a second against 1,630 and 1,220, within what two runs differ by. An id is looked
 at in Redis once a second at most, in one call for all the ids of a list.
 
