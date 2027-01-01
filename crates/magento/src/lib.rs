@@ -475,6 +475,18 @@ pub fn unique<T: Clone + Eq + Hash>(values: impl IntoIterator<Item = T>) -> Vec<
         .collect()
 }
 
+/// The key of a whole answer in the cache: short, whatever the address is.
+fn page_key(key: &str) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(key.as_bytes());
+    let hex: String = hash
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("page {hex}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,16 +500,4 @@ mod tests {
         );
         assert_eq!(unique([3, 1, 3, 2, 1]), [3, 1, 2]);
     }
-}
-
-/// The key of a whole answer in the cache: short, whatever the address is.
-fn page_key(key: &str) -> String {
-    use sha2::Digest;
-    let hash = sha2::Sha256::digest(key.as_bytes());
-    let hex: String = hash
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("page {hex}")
 }
