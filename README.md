@@ -291,6 +291,7 @@ often, and the memory starts again when Magento has saved something. It is off b
 
 | Variable | Default | |
 |---|---|---|
+| `DB_MAX_CONNECTIONS` | `25` | How many queries run on the database at the same time, for all requests together. The queries of one answer that do not wait for each other run side by side; one that finds no free connection waits |
 | `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it whole answers (pages, GraphQL) and the data of products and categories are kept there under Magento's tags, and Magento itself takes away what it has changed |
 | `MAGENTO_CACHE_PREFIX` | empty | `id_prefix` of the cache in Magento's `app/etc/env.php` |
 | `MAGENTO_CACHE_FORMAT` | `symfony` | `symfony` for new versions of Magento, `zend` for 2.4.8 and older |

@@ -142,11 +142,7 @@ impl Products<'_> {
                 .chain(parts.attributes.iter().map(String::as_str))
                 .chain(roles.iter().copied()),
         );
-        let mut values = m
-            .attributes()
-            .values(&ids, &codes, store.store_id, Entity::Product)
-            .await?;
-        let prices = m.prices().index(&ids, store).await?;
+        let (attributes, price) = (m.attributes(), m.prices());
         let sql = "SELECT e.entity_id, e.sku, e.type_id FROM catalog_product_entity e
                    JOIN catalog_product_website w ON w.product_id = e.entity_id AND w.website_id = :website
                    WHERE e.entity_id IN :ids";
@@ -160,7 +156,12 @@ impl Products<'_> {
                 .collect())
         };
         let space = format!("products of website {}", store.website_id);
-        let rows: HashMap<i64, Row> = m.of_products(space, &ids, load).await?;
+        // what does not wait for each other is asked of the database at the same time
+        let (mut values, prices, rows): (_, _, HashMap<i64, Row>) = tokio::try_join!(
+            attributes.values(&ids, &codes, store.store_id, Entity::Product),
+            price.index(&ids, store),
+            m.of_products(space, &ids, load),
+        )?;
         let seen = |id: &i64| {
             let own = &values[id];
             let visibility = own
@@ -176,17 +177,16 @@ impl Products<'_> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let available = m.stock().available(&ids).await?;
-        let reviews = if parts.rating {
-            m.reviews().summary(&ids, store).await?
-        } else {
-            HashMap::new()
-        };
-        let mut tiers = if parts.tiers {
-            m.prices().tiers(&ids, store).await?
-        } else {
-            HashMap::new()
-        };
+        let (stock, review, images, categories) =
+            (m.stock(), m.reviews(), m.images(), m.categories());
+        let (available, reviews, mut tiers, mut galleries, mut texts, own) = tokio::try_join!(
+            stock.available(&ids),
+            when(parts.rating, review.summary(&ids, store)),
+            when(parts.tiers, price.tiers(&ids, store)),
+            when(parts.gallery, images.galleries(&ids, store)),
+            when(parts.reviews, review.of_products(&ids, store)),
+            when(parts.categories, categories.of_products(&ids, store)),
+        )?;
         let mut products: Vec<Value> = ids
             .iter()
             .map(|id| {
@@ -206,7 +206,6 @@ impl Products<'_> {
             self.add_linked(&mut products, parts, store).await?;
         }
         if parts.gallery {
-            let mut galleries = m.images().galleries(&ids, store).await?;
             for one in &mut products {
                 let mut gallery = galleries.remove(&one.int("id")).unwrap_or_default();
                 for picture in gallery
@@ -219,15 +218,13 @@ impl Products<'_> {
             }
         }
         if parts.reviews {
-            let mut texts = m.reviews().of_products(&ids, store).await?;
             for one in &mut products {
                 one["reviews"] = json!(texts.remove(&one.int("id")).unwrap_or_default());
             }
         }
         if parts.categories {
-            let own = m.categories().of_products(&ids, store).await?;
             let all = unique(own.values().flatten().copied());
-            let loaded = m.categories().load(&all, store, 0, &[]).await?;
+            let loaded = categories.load(&all, store, 0, &[]).await?;
             for one in &mut products {
                 let some: Vec<&Value> = own[&one.int("id")]
                     .iter()
@@ -250,8 +247,11 @@ impl Products<'_> {
                 .collect::<Vec<_>>()
         };
         let (configurable, grouped) = (of("configurable"), of("grouped"));
-        let mut offers = m.variants().offers(&configurable, store).await?;
-        let groups = m.variants().groups(&grouped).await?;
+        let variants = m.variants();
+        let (mut offers, groups) = tokio::try_join!(
+            variants.offers(&configurable, store),
+            variants.groups(&grouped),
+        )?;
         let in_groups = unique(groups.values().flatten().copied());
         let mut costs = m.prices().index(&in_groups, store).await?;
         let all: Vec<i64> = products
@@ -436,4 +436,16 @@ fn product(
                "highest": price.real("max_price")}),
     );
     Value::Object(one)
+}
+
+/// What `load` gives when it is wanted, and nothing when it is not: the database is not asked then.
+async fn when<T: Default>(
+    wanted: bool,
+    load: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if wanted {
+        load.await
+    } else {
+        Ok(T::default())
+    }
 }

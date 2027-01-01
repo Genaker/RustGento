@@ -13,6 +13,18 @@ pub fn load_dotenv() {
     let _ = dotenvy::dotenv();
 }
 
+/// How many queries run on the database at the same time, for all requests together
+/// (`DB_MAX_CONNECTIONS`, 25): a query that finds no free connection waits for one. The queries of one
+/// answer run side by side, so this is what keeps a busy server from asking more of the database than
+/// it can take.
+pub fn max_connections() -> u32 {
+    std::env::var("DB_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|most| *most > 0)
+        .unwrap_or(25)
+}
+
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
@@ -48,11 +60,11 @@ impl DbConfig {
             .database(&self.database)
     }
 
-    /// Builds a connection pool: 25 max open, 25 max idle, 5 min max
+    /// Builds a connection pool: `DB_MAX_CONNECTIONS` (25) max open, 5 min max
     /// lifetime, 2 min max idle time.
     pub async fn build_pool(&self) -> Result<MySqlPool, sqlx::Error> {
         MySqlPoolOptions::new()
-            .max_connections(25)
+            .max_connections(max_connections())
             .min_connections(0)
             .max_lifetime(Duration::from_secs(5 * 60))
             .idle_timeout(Duration::from_secs(2 * 60))
@@ -94,7 +106,7 @@ impl PgDbConfig {
 
     pub async fn build_pool(&self) -> Result<PgPool, sqlx::Error> {
         PgPoolOptions::new()
-            .max_connections(25)
+            .max_connections(max_connections())
             .min_connections(0)
             .max_lifetime(Duration::from_secs(5 * 60))
             .idle_timeout(Duration::from_secs(2 * 60))
@@ -193,6 +205,17 @@ pub fn media_url() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_number_of_queries_at_the_same_time_is_a_setting() {
+        // one test for all values: the environment belongs to the whole process
+        for (value, want) in [("4", 4), ("0", 25), ("many", 25)] {
+            std::env::set_var("DB_MAX_CONNECTIONS", value);
+            assert_eq!(max_connections(), want, "DB_MAX_CONNECTIONS={value}");
+        }
+        std::env::remove_var("DB_MAX_CONNECTIONS");
+        assert_eq!(max_connections(), 25);
+    }
     use std::sync::Mutex;
 
     // `std::env` is process-global, and `cargo test` runs tests on multiple
