@@ -95,17 +95,19 @@ fn key(request: &Parts, body: &Bytes) -> Option<String> {
     if request.method != Method::GET || NEVER.iter().any(|never| path.starts_with(never)) {
         return None;
     }
-    // a piece of a page for HTMX has the address of the page
-    if headers.contains_key("hx-request") {
-        return None;
-    }
     // a customer who is logged in and a message for this visitor are not for everyone
     if cookie(headers, "token").is_some() || cookie(headers, "notice").is_some() {
         return None;
     }
     // the number in the cart is on the page
     let quantity = cookie(headers, "quantity").unwrap_or_default();
-    Some(format!("page|{}|{address}|{quantity}", text("host")))
+    // a piece of a page for HTMX has the address of the page, so it gets a key of its own
+    let kind = if headers.contains_key("hx-request") {
+        "piece"
+    } else {
+        "page"
+    };
+    Some(format!("{kind}|{}|{address}|{quantity}", text("host")))
 }
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -188,11 +190,8 @@ mod tests {
             None
         );
         assert_eq!(asked("GET", page, &[("cookie", "notice=Added")], ""), None);
-        assert_eq!(
-            asked("GET", page, &[("hx-request", "true")], ""),
-            None,
-            "a piece of the page"
-        );
+        let piece = asked("GET", page, &[("hx-request", "true")], "");
+        assert_eq!(piece.as_deref(), Some("piece||/joust-duffle-bag.html|"));
         assert_eq!(asked("POST", page, &[], ""), None);
         for never in [
             "/checkout/cart",

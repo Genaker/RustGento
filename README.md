@@ -278,7 +278,8 @@ A configurable product page, MySQL, 8 visitors at once:
 
 The queries that are left are the prices, the stock and what belongs to the page and not to one product.
 
-What is not kept as a whole answer: an HTMX part of a page, a GraphQL answer with `errors`, an answer that was
+An HTMX part of a page is kept under a key of its own, with the same tags as the page. What is not kept as a whole
+answer: a GraphQL answer with `errors`, an answer that was
 made of nothing with a tag (Magento could never take it away). A kept answer comes back with all its headers.
 Redis gets 0.3 s to answer; when it does not, the answer is made from the database.
 
