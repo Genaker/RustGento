@@ -45,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
     // `magento` library. A query that is not valid in Magento's schema goes
     // to RustGento's own schema, as before.
     let mut shop = magento::Magento::new(rest_state.pool.clone(), magento::Options::from_env());
-    follow_cache(&mut shop).await;
+    cache_of_magento(&mut shop).await;
     let shop = Arc::new(shop);
     memory(shop.clone());
     let graphql_router = magento_graphql::router(
@@ -125,7 +125,7 @@ async fn timing(
 /// it what belongs to products and categories is kept there, under Magento's
 /// tags, and Magento itself takes away what it has changed. `MAGENTO_CACHE_PREFIX`: `id_prefix` of Magento's
 /// app/etc/env.php; `MAGENTO_CACHE_FORMAT`: `symfony` (default) or `zend`.
-async fn follow_cache(shop: &mut magento::Magento) {
+async fn cache_of_magento(shop: &mut magento::Magento) {
     let setting = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let Some(url) = setting("MAGENTO_CACHE_REDIS") else {
         return;
@@ -142,7 +142,7 @@ async fn follow_cache(shop: &mut magento::Magento) {
 /// with `MAGENTO_MEMORY_WARM=1` reads the whole catalog into it at the start.
 /// `MAGENTO_MEMORY_CHECK_SECONDS` (0: not at all): how often the database is
 /// asked whether Magento has changed, for a shop whose Magento has no Redis
-/// cache to follow.
+/// cache.
 fn memory(shop: Arc<magento::Magento>) {
     if shop.memory().is_zero() {
         return;

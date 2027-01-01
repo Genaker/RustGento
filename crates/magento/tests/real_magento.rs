@@ -65,7 +65,7 @@ async fn magento_itself_says_what_it_has_changed() {
     product(&shop).await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let before = product(&shop).await;
-    assert_eq!(before.1, 1, "the product is in the memory");
+    assert_eq!(before.1, 1, "the product is in the cache of Magento");
 
     // a visitor writes a review: Magento saves it and clears the tag of the product
     let ratings = ask(
@@ -100,5 +100,5 @@ async fn magento_itself_says_what_it_has_changed() {
         after.1
     );
     product(&shop).await;
-    assert_eq!(product(&shop).await.1, 1, "and it is in the memory again");
+    assert_eq!(product(&shop).await.1, 1, "and it is in the cache again");
 }

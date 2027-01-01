@@ -111,7 +111,7 @@ pub struct Magento {
     http: reqwest::Client,
     /// The mark of Magento's data when the memory was last compared with it.
     version: std::sync::Mutex<Option<String>>,
-    /// With it Magento says what it has changed, see [`Magento::follow_cache`].
+    /// The Redis cache of Magento, see [`Magento::use_cache_of_magento`].
     shared: Option<magento_redis_cache::MagentoRedisCache>,
 }
 
