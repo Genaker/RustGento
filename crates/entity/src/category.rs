@@ -69,7 +69,9 @@ mod tests {
     use super::*;
 
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
@@ -91,18 +93,35 @@ mod tests {
 
     #[test]
     fn category_value_tables_round_trip() {
-        let v = CategoryVarchar { value_id: 1, attribute_id: 40, store_id: 0, entity_id: 2, value: Some("Shirts".into()) };
+        let v = CategoryVarchar {
+            value_id: 1,
+            attribute_id: 40,
+            store_id: 0,
+            entity_id: 2,
+            value: Some("Shirts".into()),
+        };
         let json = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<CategoryVarchar>(&json).unwrap(), v);
 
-        let i = CategoryInt { value_id: 2, attribute_id: 41, store_id: 0, entity_id: 2, value: Some(1) };
+        let i = CategoryInt {
+            value_id: 2,
+            attribute_id: 41,
+            store_id: 0,
+            entity_id: 2,
+            value: Some(1),
+        };
         let json = serde_json::to_string(&i).unwrap();
         assert_eq!(serde_json::from_str::<CategoryInt>(&json).unwrap(), i);
     }
 
     #[test]
     fn category_product_round_trip() {
-        let cp = CategoryProduct { entity_id: 1, category_id: 2, product_id: 5, position: 0 };
+        let cp = CategoryProduct {
+            entity_id: 1,
+            category_id: 2,
+            product_id: 5,
+            position: 0,
+        };
         let json = serde_json::to_string(&cp).unwrap();
         assert_eq!(serde_json::from_str::<CategoryProduct>(&json).unwrap(), cp);
     }

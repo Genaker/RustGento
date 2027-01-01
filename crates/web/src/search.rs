@@ -21,11 +21,16 @@ pub async fn show(State(state): State<WebState>, Query(q): Query<SearchQuery>) -
     let product_ids = if query.is_empty() {
         Vec::new()
     } else {
-        match repository::product_db::search_ids(&state.pool, state.name_attribute_id, &query).await {
+        match repository::product_db::search_ids(&state.pool, state.name_attribute_id, &query).await
+        {
             Ok(ids) => ids,
             Err(e) => {
                 tracing::error!("product search failed: {e}");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Error searching products").into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Error searching products",
+                )
+                    .into_response();
             }
         }
     };
@@ -33,12 +38,22 @@ pub async fn show(State(state): State<WebState>, Query(q): Query<SearchQuery>) -
     let pagination = paginate(product_ids.len(), q.p.unwrap_or(1), q.limit.unwrap_or(20));
     let start = (pagination.page - 1) * pagination.limit;
     let end = (start + pagination.limit).min(product_ids.len());
-    let page_ids = product_ids.get(start.min(product_ids.len())..end).unwrap_or(&[]);
+    let page_ids = product_ids
+        .get(start.min(product_ids.len())..end)
+        .unwrap_or(&[]);
 
     let flat_products = if page_ids.is_empty() {
         Vec::new()
     } else {
-        match repository::product_db::fetch_flat_by_ids(&state.pool, &state.product_cache, &state.product_code_map, 0, page_ids).await {
+        match repository::product_db::fetch_flat_by_ids(
+            &state.pool,
+            &state.product_cache,
+            &state.product_code_map,
+            0,
+            page_ids,
+        )
+        .await
+        {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!("search result flatten failed: {e}");
@@ -50,7 +65,10 @@ pub async fn show(State(state): State<WebState>, Query(q): Query<SearchQuery>) -
     let products: Vec<GridProduct> = flat_products
         .iter()
         .map(|p| GridProduct {
-            entity_id: p.get("entity_id").and_then(|v| v.as_u64()).unwrap_or_default(),
+            entity_id: p
+                .get("entity_id")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_default(),
             name: string_field(p, "name"),
             sku: string_field(p, "sku"),
             price: string_field(p, "price"),

@@ -3,7 +3,11 @@
 /// 65535 bound-placeholder limit) and `import_service.go` (SKU lookup batching).
 pub fn chunk_ids(ids: &[u32], batch_size: usize) -> Vec<&[u32]> {
     if batch_size == 0 {
-        return if ids.is_empty() { Vec::new() } else { vec![ids] };
+        return if ids.is_empty() {
+            Vec::new()
+        } else {
+            vec![ids]
+        };
     }
     ids.chunks(batch_size).collect()
 }

@@ -42,7 +42,11 @@ pub fn parse_csv<R: Read>(reader: R) -> Result<ParsedCsv, ImportError> {
         rows.push(record.iter().map(|f| f.to_string()).collect());
     }
 
-    Ok(ParsedCsv { headers, sku_col, rows })
+    Ok(ParsedCsv {
+        headers,
+        sku_col,
+        rows,
+    })
 }
 
 impl ParsedCsv {
@@ -59,9 +63,7 @@ impl ParsedCsv {
     /// The trimmed value of `row[col]`, or `None` if out of range or blank
     /// after trimming -- matches Go's `strings.TrimSpace(row[ci]); v != ""` guard.
     pub fn field<'a>(&self, row: &'a [String], col: usize) -> Option<&'a str> {
-        row.get(col)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
+        row.get(col).map(|s| s.trim()).filter(|s| !s.is_empty())
     }
 }
 

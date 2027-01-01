@@ -35,7 +35,13 @@ mod tests {
 
     #[test]
     fn product_link_round_trip() {
-        let l = ProductLink { link_id: 1, product_id: 5, linked_product_id: 6, link_type_id: LINK_TYPE_RELATED, position: 0 };
+        let l = ProductLink {
+            link_id: 1,
+            product_id: 5,
+            linked_product_id: 6,
+            link_type_id: LINK_TYPE_RELATED,
+            position: 0,
+        };
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<ProductLink>(&json).unwrap(), l);
     }

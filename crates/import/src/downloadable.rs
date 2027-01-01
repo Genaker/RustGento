@@ -21,7 +21,12 @@ pub const DOWNLOADABLE_SAMPLE_COLUMN: &str = "downloadable_samples";
 pub fn collect_downloadable(
     csv: &ParsedCsv,
     sku_to_id: &HashMap<String, u64>,
-) -> (Vec<DownloadableLink>, Vec<DownloadableSample>, Vec<u64>, Vec<String>) {
+) -> (
+    Vec<DownloadableLink>,
+    Vec<DownloadableSample>,
+    Vec<u64>,
+    Vec<String>,
+) {
     let mut links = Vec::new();
     let mut samples = Vec::new();
     let mut touched = Vec::new();
@@ -35,7 +40,9 @@ pub fn collect_downloadable(
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&product_id) = sku_to_id.get(sku) else { continue };
+        let Some(&product_id) = sku_to_id.get(sku) else {
+            continue;
+        };
 
         if let Some(col) = link_col {
             if let Some(val) = csv.field(row, col) {
@@ -78,10 +85,20 @@ fn parse_link(sku: &str, product_id: u64, entry: &str) -> Result<DownloadableLin
     let fields: Vec<&str> = entry.splitn(4, ':').collect();
     let title = fields[0].trim();
     if title.is_empty() {
-        return Err(format!("sku={sku}: downloadable link entry {entry:?} has no title"));
+        return Err(format!(
+            "sku={sku}: downloadable link entry {entry:?} has no title"
+        ));
     }
 
-    let mut link = DownloadableLink { link_id: 0, product_id: product_id as u32, title: title.to_string(), price: 0.0, number_of_downloads: 0, link_url: None, sort_order: 0 };
+    let mut link = DownloadableLink {
+        link_id: 0,
+        product_id: product_id as u32,
+        title: title.to_string(),
+        price: 0.0,
+        number_of_downloads: 0,
+        link_url: None,
+        sort_order: 0,
+    };
     if let Some(f) = fields.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if let Ok(v) = f.parse::<f64>() {
             link.price = v;
@@ -103,10 +120,18 @@ fn parse_sample(sku: &str, product_id: u64, entry: &str) -> Result<DownloadableS
     let fields: Vec<&str> = entry.splitn(2, ':').collect();
     let title = fields[0].trim();
     if title.is_empty() {
-        return Err(format!("sku={sku}: downloadable sample entry {entry:?} has no title"));
+        return Err(format!(
+            "sku={sku}: downloadable sample entry {entry:?} has no title"
+        ));
     }
 
-    let mut sample = DownloadableSample { sample_id: 0, product_id: product_id as u32, title: title.to_string(), sample_url: None, sort_order: 0 };
+    let mut sample = DownloadableSample {
+        sample_id: 0,
+        product_id: product_id as u32,
+        title: title.to_string(),
+        sample_url: None,
+        sort_order: 0,
+    };
     if let Some(f) = fields.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
         sample.sample_url = Some(f.to_string());
     }
@@ -129,7 +154,10 @@ pub async fn flush_downloadable(
     let pool = pool.into();
     let mut tx = pool.begin().await?;
 
-    for sql in ["DELETE FROM downloadable_link WHERE product_id IN ", "DELETE FROM downloadable_sample WHERE product_id IN "] {
+    for sql in [
+        "DELETE FROM downloadable_link WHERE product_id IN ",
+        "DELETE FROM downloadable_sample WHERE product_id IN ",
+    ] {
         let mut query = tx.query(sql);
         query.push_list(touched.iter().copied());
         query.execute().await?;
@@ -138,14 +166,23 @@ pub async fn flush_downloadable(
     for chunk in links.chunks(batch_size.max(1)) {
         let mut query = tx.query("INSERT INTO downloadable_link (product_id, title, price, number_of_downloads, link_url) ");
         query.push_values(chunk, |values, l| {
-            values.push_bind(l.product_id).push_bind(&l.title).push_bind(l.price).push_bind(l.number_of_downloads).push_bind(&l.link_url);
+            values
+                .push_bind(l.product_id)
+                .push_bind(&l.title)
+                .push_bind(l.price)
+                .push_bind(l.number_of_downloads)
+                .push_bind(&l.link_url);
         });
         query.execute().await?;
     }
     for chunk in samples.chunks(batch_size.max(1)) {
-        let mut query = tx.query("INSERT INTO downloadable_sample (product_id, title, sample_url) ");
+        let mut query =
+            tx.query("INSERT INTO downloadable_sample (product_id, title, sample_url) ");
         query.push_values(chunk, |values, s| {
-            values.push_bind(s.product_id).push_bind(&s.title).push_bind(&s.sample_url);
+            values
+                .push_bind(s.product_id)
+                .push_bind(&s.title)
+                .push_bind(&s.sample_url);
         });
         query.execute().await?;
     }
@@ -164,7 +201,8 @@ mod tests {
     #[test]
     fn no_columns_is_a_no_op() {
         let csv = parse("sku,name\nSKU-A,Widget\n");
-        let (links, samples, touched, warnings) = collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (links, samples, touched, warnings) =
+            collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(links.is_empty());
         assert!(samples.is_empty());
         assert!(touched.is_empty());
@@ -177,12 +215,16 @@ mod tests {
             "sku,downloadable_links,downloadable_samples\n\
              SKU-A,\"Album MP3:9.99:0:https://example.com/album.zip;Bonus Track:1.99:5:https://example.com/bonus.mp3\",Preview Clip:https://example.com/preview.mp3\n",
         );
-        let (links, samples, touched, warnings) = collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (links, samples, touched, warnings) =
+            collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(warnings.is_empty());
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].title, "Album MP3");
         assert_eq!(links[0].price, 9.99);
-        assert_eq!(links[0].link_url.as_deref(), Some("https://example.com/album.zip"));
+        assert_eq!(
+            links[0].link_url.as_deref(),
+            Some("https://example.com/album.zip")
+        );
         assert_eq!(links[1].number_of_downloads, 5);
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].title, "Preview Clip");
@@ -192,7 +234,8 @@ mod tests {
     #[test]
     fn missing_title_warns_and_is_skipped() {
         let csv = parse("sku,downloadable_links\nSKU-A,\":5:0:https://example.com/x.mp3\"\n");
-        let (links, _, _, warnings) = collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (links, _, _, warnings) =
+            collect_downloadable(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(links.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("no title"));
@@ -208,24 +251,66 @@ mod tests {
 
     #[tokio::test]
     async fn flush_replaces_fully_on_reimport() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'")
+            .execute()
+            .await
+            .unwrap();
         let product_id = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'downloadable', 'RUST-DL-TEST-1')")
             .insert_id("entity_id").await.unwrap();
 
-        let links1 = vec![DownloadableLink { link_id: 0, product_id: product_id as u32, title: "Old".into(), price: 5.0, number_of_downloads: 0, link_url: None, sort_order: 0 }];
-        flush_downloadable(&pool, &links1, &[], &[product_id], 500).await.unwrap();
+        let links1 = vec![DownloadableLink {
+            link_id: 0,
+            product_id: product_id as u32,
+            title: "Old".into(),
+            price: 5.0,
+            number_of_downloads: 0,
+            link_url: None,
+            sort_order: 0,
+        }];
+        flush_downloadable(&pool, &links1, &[], &[product_id], 500)
+            .await
+            .unwrap();
 
-        let links2 = vec![DownloadableLink { link_id: 0, product_id: product_id as u32, title: "New".into(), price: 5.0, number_of_downloads: 0, link_url: None, sort_order: 0 }];
-        flush_downloadable(&pool, &links2, &[], &[product_id], 500).await.unwrap();
+        let links2 = vec![DownloadableLink {
+            link_id: 0,
+            product_id: product_id as u32,
+            title: "New".into(),
+            price: 5.0,
+            number_of_downloads: 0,
+            link_url: None,
+            sort_order: 0,
+        }];
+        flush_downloadable(&pool, &links2, &[], &[product_id], 500)
+            .await
+            .unwrap();
 
-        let count: i64 = pool.query("SELECT COUNT(*) FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_scalar().await.unwrap();
+        let count: i64 = pool
+            .query("SELECT COUNT(*) FROM downloadable_link WHERE product_id = ?")
+            .bind(product_id as u32)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(count, 1, "full replace, not accumulation");
-        let title: String = pool.query("SELECT title FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).fetch_scalar().await.unwrap();
+        let title: String = pool
+            .query("SELECT title FROM downloadable_link WHERE product_id = ?")
+            .bind(product_id as u32)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(title, "New");
 
-        pool.query("DELETE FROM downloadable_link WHERE product_id = ?").bind(product_id as u32).execute().await.unwrap();
-        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'").execute().await.unwrap();
+        pool.query("DELETE FROM downloadable_link WHERE product_id = ?")
+            .bind(product_id as u32)
+            .execute()
+            .await
+            .unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-DL-TEST-1'")
+            .execute()
+            .await
+            .unwrap();
     }
 }

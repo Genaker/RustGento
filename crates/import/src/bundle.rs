@@ -34,10 +34,14 @@ pub struct ParentBundleOptions {
 /// batch SKU lookup used for product links -- a bundle component must
 /// already exist, it isn't created from this column.
 pub fn bundle_selection_skus(csv: &ParsedCsv) -> Vec<String> {
-    let Some(col) = csv.col_index(BUNDLE_OPTIONS_COLUMN) else { return Vec::new() };
+    let Some(col) = csv.col_index(BUNDLE_OPTIONS_COLUMN) else {
+        return Vec::new();
+    };
     let mut skus = Vec::new();
     for row in &csv.rows {
-        let Some(val) = csv.field(row, col) else { continue };
+        let Some(val) = csv.field(row, col) else {
+            continue;
+        };
         for entry in val.split(';') {
             let fields: Vec<&str> = entry.trim().splitn(4, ':').collect();
             if fields.len() < 4 {
@@ -64,16 +68,25 @@ pub fn bundle_selection_skus(csv: &ParsedCsv) -> Vec<String> {
 /// entries.
 ///
 /// Example: "select:CPU:1:Intel i5~1~0~fixed~1~0|Intel i7~1~50~fixed~0~1"
-pub fn collect_bundle_options(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>) -> (Vec<ParentBundleOptions>, Vec<String>) {
+pub fn collect_bundle_options(
+    csv: &ParsedCsv,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Vec<ParentBundleOptions>, Vec<String>) {
     let mut products = Vec::new();
     let mut warnings = Vec::new();
 
-    let Some(col) = csv.col_index(BUNDLE_OPTIONS_COLUMN) else { return (products, warnings) };
+    let Some(col) = csv.col_index(BUNDLE_OPTIONS_COLUMN) else {
+        return (products, warnings);
+    };
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&product_id) = sku_to_id.get(sku) else { continue };
-        let Some(val) = csv.field(row, col) else { continue };
+        let Some(&product_id) = sku_to_id.get(sku) else {
+            continue;
+        };
+        let Some(val) = csv.field(row, col) else {
+            continue;
+        };
 
         let mut options = Vec::new();
         for entry in val.split(';') {
@@ -88,43 +101,65 @@ pub fn collect_bundle_options(csv: &ParsedCsv, sku_to_id: &HashMap<String, u64>)
             }
         }
         if !options.is_empty() {
-            products.push(ParentBundleOptions { product_id, options });
+            products.push(ParentBundleOptions {
+                product_id,
+                options,
+            });
         }
     }
 
     (products, warnings)
 }
 
-fn parse_bundle_option_entry(sku: &str, entry: &str, sku_to_id: &HashMap<String, u64>) -> (Option<BundleOption>, Vec<String>) {
+fn parse_bundle_option_entry(
+    sku: &str,
+    entry: &str,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Option<BundleOption>, Vec<String>) {
     let mut warnings = Vec::new();
     let fields: Vec<&str> = entry.splitn(4, ':').collect();
     if fields.len() < 2 {
-        warnings.push(format!("sku={sku}: malformed bundle option entry {entry:?}, want at least type:title"));
+        warnings.push(format!(
+            "sku={sku}: malformed bundle option entry {entry:?}, want at least type:title"
+        ));
         return (None, warnings);
     }
 
     let option_type = fields[0].trim();
     if !is_valid_bundle_option_type(option_type) {
-        warnings.push(format!("sku={sku}: unknown bundle option type {option_type:?} in entry {entry:?}"));
+        warnings.push(format!(
+            "sku={sku}: unknown bundle option type {option_type:?} in entry {entry:?}"
+        ));
         return (None, warnings);
     }
     let title = fields[1].trim();
     if title.is_empty() {
-        warnings.push(format!("sku={sku}: bundle option entry {entry:?} has no title"));
+        warnings.push(format!(
+            "sku={sku}: bundle option entry {entry:?} has no title"
+        ));
         return (None, warnings);
     }
 
-    let mut opt = BundleOption { option_type: option_type.to_string(), title: title.to_string(), required: 0, selections: Vec::new() };
+    let mut opt = BundleOption {
+        option_type: option_type.to_string(),
+        title: title.to_string(),
+        required: 0,
+        selections: Vec::new(),
+    };
     if let Some(f) = fields.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()) {
         match f.parse::<u16>() {
             Ok(v) => opt.required = v,
-            Err(_) => warnings.push(format!("sku={sku}: invalid required flag {f:?} in bundle option {title:?}")),
+            Err(_) => warnings.push(format!(
+                "sku={sku}: invalid required flag {f:?} in bundle option {title:?}"
+            )),
         }
     }
 
     let selections_field = fields.get(3).map(|s| s.trim()).filter(|s| !s.is_empty());
     let Some(selections_field) = selections_field else {
-        warnings.push(format!("sku={sku}: bundle option {title:?} has no selections"));
+        warnings.push(format!(
+            "sku={sku}: bundle option {title:?} has no selections"
+        ));
         return (None, warnings);
     };
     for sel in selections_field.split('|') {
@@ -139,19 +174,28 @@ fn parse_bundle_option_entry(sku: &str, entry: &str, sku_to_id: &HashMap<String,
         }
     }
     if opt.selections.is_empty() {
-        warnings.push(format!("sku={sku}: bundle option {title:?} has no valid selections"));
+        warnings.push(format!(
+            "sku={sku}: bundle option {title:?} has no valid selections"
+        ));
         return (None, warnings);
     }
 
     (Some(opt), warnings)
 }
 
-fn parse_bundle_selection(sku: &str, option_title: &str, entry: &str, sku_to_id: &HashMap<String, u64>) -> (Option<BundleSelection>, Vec<String>) {
+fn parse_bundle_selection(
+    sku: &str,
+    option_title: &str,
+    entry: &str,
+    sku_to_id: &HashMap<String, u64>,
+) -> (Option<BundleSelection>, Vec<String>) {
     let mut warnings = Vec::new();
     let parts: Vec<&str> = entry.split('~').collect();
     let component_sku = parts[0].trim();
     if component_sku.is_empty() {
-        warnings.push(format!("sku={sku}: bundle option {option_title:?} has a selection with no SKU, skipping"));
+        warnings.push(format!(
+            "sku={sku}: bundle option {option_title:?} has a selection with no SKU, skipping"
+        ));
         return (None, warnings);
     }
     let Some(&component_id) = sku_to_id.get(component_sku) else {
@@ -159,7 +203,14 @@ fn parse_bundle_selection(sku: &str, option_title: &str, entry: &str, sku_to_id:
         return (None, warnings);
     };
 
-    let mut s = BundleSelection { product_id: component_id, qty: 1.0, price_value: 0.0, price_type: "fixed".to_string(), is_default: 0, can_change_qty: 1 };
+    let mut s = BundleSelection {
+        product_id: component_id,
+        qty: 1.0,
+        price_value: 0.0,
+        price_type: "fixed".to_string(),
+        is_default: 0,
+        can_change_qty: 1,
+    };
     if let Some(f) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
         match f.parse::<f64>() {
             Ok(v) => s.qty = v,
@@ -198,7 +249,11 @@ fn parse_bundle_selection(sku: &str, option_title: &str, entry: &str, sku_to_id:
 /// Replaces each affected bundle product's full option/selection tree --
 /// the same full-replace-on-reimport approach as custom options and
 /// downloadable links.
-pub async fn flush_bundle_options(pool: impl Into<Db>, products: &[ParentBundleOptions], batch_size: usize) -> Result<(), sqlx::Error> {
+pub async fn flush_bundle_options(
+    pool: impl Into<Db>,
+    products: &[ParentBundleOptions],
+    batch_size: usize,
+) -> Result<(), sqlx::Error> {
     if products.is_empty() {
         return Ok(());
     }
@@ -207,11 +262,13 @@ pub async fn flush_bundle_options(pool: impl Into<Db>, products: &[ParentBundleO
 
     let parent_ids: Vec<u64> = products.iter().map(|p| p.product_id).collect();
 
-    let mut query = tx.query("SELECT option_id FROM catalog_product_bundle_option WHERE parent_id IN ");
+    let mut query =
+        tx.query("SELECT option_id FROM catalog_product_bundle_option WHERE parent_id IN ");
     query.push_list(parent_ids.iter().copied());
     let existing_option_ids: Vec<u64> = query.fetch_scalars().await?;
     if !existing_option_ids.is_empty() {
-        let mut query = tx.query("DELETE FROM catalog_product_bundle_selection WHERE option_id IN ");
+        let mut query =
+            tx.query("DELETE FROM catalog_product_bundle_selection WHERE option_id IN ");
         query.push_list(existing_option_ids);
         query.execute().await?;
     }
@@ -224,14 +281,24 @@ pub async fn flush_bundle_options(pool: impl Into<Db>, products: &[ParentBundleO
     // chunked multi-row INSERTs instead of one INSERT per option.
     let flat: Vec<(u64, i64, &BundleOption)> = products
         .iter()
-        .flat_map(|p| p.options.iter().enumerate().map(move |(pos, opt)| (p.product_id, pos as i64, opt)))
+        .flat_map(|p| {
+            p.options
+                .iter()
+                .enumerate()
+                .map(move |(pos, opt)| (p.product_id, pos as i64, opt))
+        })
         .collect();
 
     let mut option_ids = Vec::with_capacity(flat.len());
     for chunk in flat.chunks(batch_size.max(1)) {
         let mut query = tx.query("INSERT INTO catalog_product_bundle_option (parent_id, required, position, type, title) ");
         query.push_values(chunk, |values, (parent_id, position, opt)| {
-            values.push_bind(*parent_id as u32).push_bind(opt.required).push_bind(*position).push_bind(&opt.option_type).push_bind(&opt.title);
+            values
+                .push_bind(*parent_id as u32)
+                .push_bind(opt.required)
+                .push_bind(*position)
+                .push_bind(&opt.option_type)
+                .push_bind(&opt.title);
         });
         option_ids.extend(query.insert_ids("option_id", chunk.len()).await?);
     }
@@ -282,7 +349,11 @@ pub fn option_count(products: &[ParentBundleOptions]) -> usize {
 }
 
 pub fn selection_count(products: &[ParentBundleOptions]) -> usize {
-    products.iter().flat_map(|p| &p.options).map(|o| o.selections.len()).sum()
+    products
+        .iter()
+        .flat_map(|p| &p.options)
+        .map(|o| o.selections.len())
+        .sum()
 }
 
 #[cfg(test)]
@@ -296,14 +367,20 @@ mod tests {
     #[test]
     fn no_column_is_a_no_op() {
         let csv = parse("sku,name\nSKU-A,Widget\n");
-        let (products, warnings) = collect_bundle_options(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
+        let (products, warnings) =
+            collect_bundle_options(&csv, &HashMap::from([("SKU-A".to_string(), 1u64)]));
         assert!(products.is_empty());
         assert!(warnings.is_empty());
     }
 
     #[test]
     fn options_and_selections() {
-        let sku_to_id = HashMap::from([("BUNDLE-1".to_string(), 1u64), ("CPU-A".to_string(), 2u64), ("CPU-B".to_string(), 3u64), ("MOUSE".to_string(), 4u64)]);
+        let sku_to_id = HashMap::from([
+            ("BUNDLE-1".to_string(), 1u64),
+            ("CPU-A".to_string(), 2u64),
+            ("CPU-B".to_string(), 3u64),
+            ("MOUSE".to_string(), 4u64),
+        ]);
         let csv = parse(
             "sku,bundle_options\n\
              BUNDLE-1,\"select:CPU:1:CPU-A~1~0~fixed~1~0|CPU-B~1~50~fixed~0~1;checkbox:Extras:0:MOUSE~2~10~fixed~0~1\"\n",
@@ -332,8 +409,12 @@ mod tests {
     #[test]
     fn unknown_component_sku_warns_and_drops_selection() {
         let csv = parse("sku,bundle_options\nBUNDLE-1,select:CPU:1:DOES-NOT-EXIST~1~0~fixed~1~0\n");
-        let (products, warnings) = collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
-        assert!(products.is_empty(), "no valid selections means the whole option is dropped too");
+        let (products, warnings) =
+            collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
+        assert!(
+            products.is_empty(),
+            "no valid selections means the whole option is dropped too"
+        );
         assert_eq!(warnings.len(), 2, "unknown SKU + no valid selections");
         assert!(warnings[0].contains("unknown SKU"));
     }
@@ -341,7 +422,8 @@ mod tests {
     #[test]
     fn unknown_type_warns_and_skips() {
         let csv = parse("sku,bundle_options\nBUNDLE-1,not_a_type:CPU:1:X~1~0~fixed~1~0\n");
-        let (products, warnings) = collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
+        let (products, warnings) =
+            collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
         assert!(products.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unknown bundle option type"));
@@ -350,7 +432,8 @@ mod tests {
     #[test]
     fn no_selections_warns_and_skips() {
         let csv = parse("sku,bundle_options\nBUNDLE-1,select:CPU:1:\n");
-        let (products, warnings) = collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
+        let (products, warnings) =
+            collect_bundle_options(&csv, &HashMap::from([("BUNDLE-1".to_string(), 1u64)]));
         assert!(products.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("no selections"));
@@ -358,7 +441,9 @@ mod tests {
 
     #[test]
     fn bundle_selection_skus_collects_every_referenced_sku() {
-        let csv = parse("sku,bundle_options\nBUNDLE-1,select:CPU:1:CPU-A~1~0~fixed~1~0|CPU-B~1~0~fixed~0~1\n");
+        let csv = parse(
+            "sku,bundle_options\nBUNDLE-1,select:CPU:1:CPU-A~1~0~fixed~1~0|CPU-B~1~0~fixed~0~1\n",
+        );
         let mut skus = bundle_selection_skus(&csv);
         skus.sort();
         assert_eq!(skus, vec!["CPU-A", "CPU-B"]);
@@ -366,7 +451,9 @@ mod tests {
 
     #[tokio::test]
     async fn flush_replaces_fully_on_reimport() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
         pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute().await.unwrap();
         let component = pool.query("INSERT INTO catalog_product_entity (attribute_set_id, type_id, sku) VALUES (4, 'simple', 'RUST-BUNDLE-COMPONENT')")
@@ -377,8 +464,17 @@ mod tests {
         let first = vec![ParentBundleOptions {
             product_id: bundle_id,
             options: vec![BundleOption {
-                option_type: "select".into(), title: "Choice".into(), required: 1,
-                selections: vec![BundleSelection { product_id: component, qty: 1.0, price_value: 0.0, price_type: "fixed".into(), is_default: 1, can_change_qty: 0 }],
+                option_type: "select".into(),
+                title: "Choice".into(),
+                required: 1,
+                selections: vec![BundleSelection {
+                    product_id: component,
+                    qty: 1.0,
+                    price_value: 0.0,
+                    price_type: "fixed".into(),
+                    is_default: 1,
+                    can_change_qty: 0,
+                }],
             }],
         }];
         flush_bundle_options(&pool, &first, 500).await.unwrap();
@@ -386,15 +482,34 @@ mod tests {
         let second = vec![ParentBundleOptions {
             product_id: bundle_id,
             options: vec![BundleOption {
-                option_type: "checkbox".into(), title: "NewChoice".into(), required: 0,
-                selections: vec![BundleSelection { product_id: component, qty: 1.0, price_value: 5.0, price_type: "fixed".into(), is_default: 0, can_change_qty: 1 }],
+                option_type: "checkbox".into(),
+                title: "NewChoice".into(),
+                required: 0,
+                selections: vec![BundleSelection {
+                    product_id: component,
+                    qty: 1.0,
+                    price_value: 5.0,
+                    price_type: "fixed".into(),
+                    is_default: 0,
+                    can_change_qty: 1,
+                }],
             }],
         }];
         flush_bundle_options(&pool, &second, 500).await.unwrap();
 
-        let option_count: i64 = pool.query("SELECT COUNT(*) FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_scalar().await.unwrap();
+        let option_count: i64 = pool
+            .query("SELECT COUNT(*) FROM catalog_product_bundle_option WHERE parent_id = ?")
+            .bind(bundle_id as u32)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(option_count, 1, "full replace, not accumulation");
-        let title: String = pool.query("SELECT title FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).fetch_scalar().await.unwrap();
+        let title: String = pool
+            .query("SELECT title FROM catalog_product_bundle_option WHERE parent_id = ?")
+            .bind(bundle_id as u32)
+            .fetch_scalar()
+            .await
+            .unwrap();
         assert_eq!(title, "NewChoice");
         let orphaned: i64 = pool.query(
             "SELECT COUNT(*) FROM catalog_product_bundle_selection WHERE option_id NOT IN (SELECT option_id FROM catalog_product_bundle_option)",
@@ -412,7 +527,11 @@ mod tests {
         .execute()
         .await
         .unwrap();
-        pool.query("DELETE FROM catalog_product_bundle_option WHERE parent_id = ?").bind(bundle_id as u32).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_bundle_option WHERE parent_id = ?")
+            .bind(bundle_id as u32)
+            .execute()
+            .await
+            .unwrap();
         pool.query("DELETE FROM catalog_product_entity WHERE sku IN ('RUST-BUNDLE-1', 'RUST-BUNDLE-COMPONENT')").execute().await.unwrap();
     }
 }

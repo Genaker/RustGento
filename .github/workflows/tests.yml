@@ -28,6 +28,10 @@ jobs:
         env: { POSTGRES_USER: magento, POSTGRES_PASSWORD: magento, POSTGRES_DB: magento }
         ports: ["5435:5432"]
         options: --health-cmd "pg_isready -U magento" --health-interval 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 30
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -85,3 +89,132 @@ jobs:
           COMPARE_IMPORT=1 cargo test --locked --test compare_databases writes_store -- --nocapture 2>&1 | tee -a compare.log
           # the first run leaves out only the import, which writes
           test "$(grep -c "skipped:" compare.log)" -eq 1
+      - name: The catalog in memory, both databases
+        env:
+          COMPARE_MYSQL_URL: mysql://magento:magento@127.0.0.1:3309/magento_compare
+          COMPARE_POSTGRES_URL: postgres://magento:magento@127.0.0.1:5435/magento_compare
+          COMPARE_REDIS_URL: redis://127.0.0.1:6379/15
+        run: |
+          cargo test --locked -p magento --test memory -- --nocapture 2>&1 | tee memory.log
+          ! grep "skipped:" memory.log
+          grep "test result: ok. 4 passed" memory.log
+
+  # A real Magento on the demo store: RustGento has to answer what Magento answers, and to sell through it
+  magento:
+    name: The same answers as Magento 2.4.9, and orders through it
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        env: { MYSQL_ROOT_PASSWORD: root }
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot" --health-interval 5s --health-retries 30
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_USER: magento, POSTGRES_PASSWORD: magento, POSTGRES_DB: magento }
+        ports: ["5435:5432"]
+        options: --health-cmd "pg_isready -U magento" --health-interval 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 30
+      search:
+        image: opensearchproject/opensearch:2.19.1
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: "true", OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m" }
+        ports: ["9200:9200"]
+        options: --health-cmd "curl -fs http://127.0.0.1:9200" --health-interval 5s --health-retries 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: root
+      DB_NAME: magento_live
+      MAGENTO_VERSION: 2.4.9
+      MAGENTO_DIR: /tmp/magento
+      MAGENTO_GRAPHQL_URL: http://127.0.0.1:8080/graphql
+      OPENSEARCH_URL: http://127.0.0.1:9200
+      COMPARE_MYSQL_URL: mysql://root:root@127.0.0.1:3306/magento_live
+      COMPARE_POSTGRES_URL: postgres://magento:magento@127.0.0.1:5435/magento_live
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: bcmath, ctype, curl, dom, fileinfo, gd, iconv, intl, mbstring, pdo_mysql, redis, simplexml, soap, sockets, sodium, xsl, zip
+          tools: composer:v2
+          coverage: none
+          ini-values: memory_limit=2G
+      - name: The same demo store in both databases
+        run: |
+          url=https://github.com/Genaker/postgento/releases/download/demo-store
+          curl -fsSL --retry 3 $url/mysql.sql.gz -o /tmp/mysql.sql.gz
+          curl -fsSL --retry 3 $url/postgres.dump -o /tmp/postgres.dump
+          mysql="docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot"
+          postgres="docker exec -i ${{ job.services.postgres.id }}"
+          $mysql -e "CREATE DATABASE $DB_NAME COLLATE utf8mb4_general_ci; SET GLOBAL log_bin_trust_function_creators = 1"
+          gunzip -c /tmp/mysql.sql.gz | $mysql $DB_NAME
+          $postgres createdb -U magento $DB_NAME
+          $postgres pg_restore -U magento --no-owner -d $DB_NAME < /tmp/postgres.dump
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer
+          key: magento-${{ env.MAGENTO_VERSION }}
+      - name: Magento on the MySQL one
+        run: bash tests/magento/install.sh
+      # Magento has indexed the catalog under its own index name; the Postgres copy of the store reads the same index
+      - name: The Postgres store reads the search index of this Magento
+        run: |
+          mysql="docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot -N $DB_NAME"
+          psql="docker exec -i ${{ job.services.postgres.id }} psql -q -v ON_ERROR_STOP=1 -U magento $DB_NAME"
+          for path in catalog/search/engine catalog/search/opensearch_index_prefix; do
+            value=$($mysql -e "SELECT value FROM core_config_data WHERE path = '$path' AND scope = 'default'")
+            echo "$path = $value"
+            $psql -c "DELETE FROM core_config_data WHERE path = '$path'"
+            [ -z "$value" ] || $psql -c "INSERT INTO core_config_data (scope, scope_id, path, value) VALUES ('default', 0, '$path', '$value')"
+          done
+      # Magento's reindex has written today's prices of the catalog price rules into MySQL: the Postgres copy gets the same rows
+      - name: The Postgres store has the same prices of catalog rules
+        run: |
+          columns="rule_product_price_id, rule_date, customer_group_id, product_id, rule_price, website_id, latest_start_date, earliest_end_date"
+          docker exec -i ${{ job.services.mysql.id }} mysql -uroot -proot -N -B $DB_NAME -e "SELECT $columns FROM catalogrule_product_price" > /tmp/rule-prices.tsv
+          wc -l < /tmp/rule-prices.tsv
+          psql="docker exec -i ${{ job.services.postgres.id }} psql -q -v ON_ERROR_STOP=1 -U magento $DB_NAME"
+          $psql -c "DELETE FROM catalogrule_product_price"
+          $psql -c "COPY catalogrule_product_price ($columns) FROM STDIN WITH (NULL 'NULL')" < /tmp/rule-prices.tsv
+      - name: Magento keeps its cache in Redis
+        run: |
+          cd $MAGENTO_DIR
+          php bin/magento setup:config:set -n --cache-backend=redis --cache-backend-redis-server=127.0.0.1 --cache-backend-redis-db=0 --cache-id-prefix=live_ \
+            --page-cache=redis --page-cache-redis-server=127.0.0.1 --page-cache-redis-db=0 --page-cache-id-prefix=live_
+          php bin/magento cache:flush
+      - name: Start Magento
+        run: |
+          (cd $MAGENTO_DIR && PHP_CLI_SERVER_WORKERS=4 nohup php -S 127.0.0.1:8080 -t pub phpserver/router.php > /tmp/php.log 2>&1 &)
+          curl -sS --retry 30 --retry-all-errors --retry-delay 2 -m 120 "$MAGENTO_GRAPHQL_URL?query=%7BstoreConfig%7Bstore_code%7D%7D" > /dev/null
+      # skipped here is a failure
+      - name: Magento's GraphQL - both databases and Magento itself give the same answers
+        run: |
+          cargo test --locked -p magento-graphql --test both_databases -- --nocapture 2>&1 | tee graphql.log
+          ! grep "skipped:" graphql.log
+          grep "test result: ok. 3 passed" graphql.log
+      - name: The storefront - the catalog on both databases, orders of a guest and of a customer through Magento
+        run: |
+          key=$(php -r '$env = include getenv("MAGENTO_DIR") . "/app/etc/env.php"; echo $env["crypt"]["key"];')
+          echo "::add-mask::$key"
+          MAGENTO_CRYPT_KEY="$key" cargo test --locked -p storefront --test shop -- --nocapture 2>&1 | tee shop.log
+          ! grep "skipped:" shop.log
+          grep "test result: ok. 3 passed" shop.log
+      - name: Magento itself takes away the answers of what it has changed - a saved review, and the page of the product is gone
+        env:
+          MAGENTO_CACHE_REDIS: redis://127.0.0.1:6379/0
+          MAGENTO_CACHE_PREFIX: live_
+        run: |
+          cargo test --locked -p magento --test real_magento -- --nocapture 2>&1 | tee real.log
+          ! grep "skipped:" real.log
+          grep "test result: ok. 1 passed" real.log
+      - if: failure()
+        run: tail -50 /tmp/php.log $MAGENTO_DIR/install.log $MAGENTO_DIR/var/log/*.log || true

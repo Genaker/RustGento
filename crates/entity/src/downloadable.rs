@@ -60,8 +60,17 @@ mod tests {
 
     #[test]
     fn downloadable_sample_round_trip() {
-        let s = DownloadableSample { sample_id: 1, product_id: 5, title: "Preview".into(), sample_url: None, sort_order: 0 };
+        let s = DownloadableSample {
+            sample_id: 1,
+            product_id: 5,
+            title: "Preview".into(),
+            sample_url: None,
+            sort_order: 0,
+        };
         let json = serde_json::to_string(&s).unwrap();
-        assert_eq!(serde_json::from_str::<DownloadableSample>(&json).unwrap(), s);
+        assert_eq!(
+            serde_json::from_str::<DownloadableSample>(&json).unwrap(),
+            s
+        );
     }
 }

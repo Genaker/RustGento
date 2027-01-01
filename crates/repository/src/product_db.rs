@@ -19,29 +19,45 @@ pub(crate) const EAV_ORDER: &str = "entity_id, attribute_id, store_id";
 
 pub async fn load_attribute_code_map(pool: impl Into<Db>) -> Result<AttributeCodeMap, sqlx::Error> {
     let pool = pool.into();
-    let attrs: Vec<EavAttribute> = pool.query("SELECT * FROM eav_attribute WHERE entity_type_id = ?").bind(PRODUCT_ENTITY_TYPE_ID).fetch_all().await?;
+    let attrs: Vec<EavAttribute> = pool
+        .query("SELECT * FROM eav_attribute WHERE entity_type_id = ?")
+        .bind(PRODUCT_ENTITY_TYPE_ID)
+        .fetch_all()
+        .await?;
     Ok(AttributeCodeMap::build(&attrs))
 }
 
 pub async fn find_all(pool: impl Into<Db>, limit: usize) -> Result<Vec<Product>, sqlx::Error> {
     let pool = pool.into();
     if limit > 0 {
-        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id LIMIT ?").bind(limit as i64).fetch_all().await
+        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id LIMIT ?")
+            .bind(limit as i64)
+            .fetch_all()
+            .await
     } else {
-        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id").fetch_all().await
+        pool.query("SELECT * FROM catalog_product_entity ORDER BY entity_id")
+            .fetch_all()
+            .await
     }
 }
 
 pub async fn find_by_id(pool: impl Into<Db>, id: u64) -> Result<Option<Product>, sqlx::Error> {
     let pool = pool.into();
-    pool.query("SELECT * FROM catalog_product_entity WHERE entity_id = ?").bind(id).fetch_optional().await
+    pool.query("SELECT * FROM catalog_product_entity WHERE entity_id = ?")
+        .bind(id)
+        .fetch_optional()
+        .await
 }
 
 /// Full-catalog search: matches SKU (a plain column) or the "name" EAV
 /// attribute (passed in as `name_attribute_id` -- the caller resolves it
 /// once rather than this function re-querying `eav_attribute` on every
 /// search) against a case-insensitive substring, ordered by entity_id.
-pub async fn search_ids(pool: impl Into<Db>, name_attribute_id: u16, query: &str) -> Result<Vec<u64>, sqlx::Error> {
+pub async fn search_ids(
+    pool: impl Into<Db>,
+    name_attribute_id: u16,
+    query: &str,
+) -> Result<Vec<u64>, sqlx::Error> {
     let pool = pool.into();
     let like = format!("%{query}%");
     let op = pool.driver().like();
@@ -82,26 +98,35 @@ pub async fn create(pool: impl Into<Db>, input: &ProductInput) -> Result<u64, sq
     .await
 }
 
-pub async fn update(pool: impl Into<Db>, id: u64, input: &ProductInput) -> Result<bool, sqlx::Error> {
+pub async fn update(
+    pool: impl Into<Db>,
+    id: u64,
+    input: &ProductInput,
+) -> Result<bool, sqlx::Error> {
     let pool = pool.into();
-    let matched = pool.query(
-        "UPDATE catalog_product_entity SET attribute_set_id = ?, type_id = ?, sku = ?, \
+    let matched = pool
+        .query(
+            "UPDATE catalog_product_entity SET attribute_set_id = ?, type_id = ?, sku = ?, \
          has_options = ?, required_options = ? WHERE entity_id = ?",
-    )
-    .bind(input.attribute_set_id)
-    .bind(&input.type_id)
-    .bind(&input.sku)
-    .bind(input.has_options)
-    .bind(input.required_options)
-    .bind(id)
-    .execute()
-    .await?;
+        )
+        .bind(input.attribute_set_id)
+        .bind(&input.type_id)
+        .bind(&input.sku)
+        .bind(input.has_options)
+        .bind(input.required_options)
+        .bind(id)
+        .execute()
+        .await?;
     Ok(matched > 0)
 }
 
 pub async fn delete(pool: impl Into<Db>, id: u64) -> Result<bool, sqlx::Error> {
     let pool = pool.into();
-    let deleted = pool.query("DELETE FROM catalog_product_entity WHERE entity_id = ?").bind(id).execute().await?;
+    let deleted = pool
+        .query("DELETE FROM catalog_product_entity WHERE entity_id = ?")
+        .bind(id)
+        .execute()
+        .await?;
     Ok(deleted > 0)
 }
 
@@ -111,7 +136,13 @@ pub async fn delete(pool: impl Into<Db>, id: u64) -> Result<bool, sqlx::Error> {
 /// The order decides which value wins when an attribute has one per store,
 /// so it is always given: without it MySQL answers in the order of the index
 /// it picked and Postgres in the order the rows were last written.
-pub(crate) async fn batch_by_ids<T, K, F>(pool: &Db, table_and_where: &str, order: &str, ids: &[K], key_of: F) -> Result<HashMap<K, Vec<T>>, sqlx::Error>
+pub(crate) async fn batch_by_ids<T, K, F>(
+    pool: &Db,
+    table_and_where: &str,
+    order: &str,
+    ids: &[K],
+    key_of: F,
+) -> Result<HashMap<K, Vec<T>>, sqlx::Error>
 where
     T: Record,
     K: Eq + Hash + Copy + Param,
@@ -123,7 +154,10 @@ where
     }
     for chunk in ids.chunks(BATCH_SIZE) {
         let mut query = pool.query(format!("{table_and_where} "));
-        query.push_list(chunk.iter().copied()).push(" ORDER BY ").push(order);
+        query
+            .push_list(chunk.iter().copied())
+            .push(" ORDER BY ")
+            .push(order);
         for row in query.fetch_all::<T>().await? {
             grouped.entry(key_of(&row)).or_default().push(row);
         }
@@ -142,13 +176,62 @@ async fn batch_flatten(
 ) -> Result<HashMap<u64, Value>, sqlx::Error> {
     let ids: Vec<u64> = products.iter().map(|p| p.entity_id).collect();
 
-    let varchar = batch_by_ids::<ProductVarchar, _, _>(pool, "SELECT * FROM catalog_product_entity_varchar WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
-    let int = batch_by_ids::<ProductInt, _, _>(pool, "SELECT * FROM catalog_product_entity_int WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
-    let decimal = batch_by_ids::<ProductDecimal, _, _>(pool, "SELECT * FROM catalog_product_entity_decimal WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
-    let text = batch_by_ids::<ProductText, _, _>(pool, "SELECT * FROM catalog_product_entity_text WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
-    let datetime = batch_by_ids::<ProductDatetime, _, _>(pool, "SELECT * FROM catalog_product_entity_datetime WHERE entity_id IN", EAV_ORDER, &ids, |r| r.entity_id).await?;
-    let stock = batch_by_ids::<StockItem, _, _>(pool, "SELECT * FROM cataloginventory_stock_item WHERE product_id IN", "product_id, stock_id", &ids, |r| r.product_id).await?;
-    let prices = batch_by_ids::<ProductIndexPrice, _, _>(pool, "SELECT * FROM catalog_product_index_price WHERE entity_id IN", "entity_id, customer_group_id, website_id", &ids, |r| r.entity_id).await?;
+    let varchar = batch_by_ids::<ProductVarchar, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_entity_varchar WHERE entity_id IN",
+        EAV_ORDER,
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
+    let int = batch_by_ids::<ProductInt, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_entity_int WHERE entity_id IN",
+        EAV_ORDER,
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
+    let decimal = batch_by_ids::<ProductDecimal, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_entity_decimal WHERE entity_id IN",
+        EAV_ORDER,
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
+    let text = batch_by_ids::<ProductText, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_entity_text WHERE entity_id IN",
+        EAV_ORDER,
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
+    let datetime = batch_by_ids::<ProductDatetime, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_entity_datetime WHERE entity_id IN",
+        EAV_ORDER,
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
+    let stock = batch_by_ids::<StockItem, _, _>(
+        pool,
+        "SELECT * FROM cataloginventory_stock_item WHERE product_id IN",
+        "product_id, stock_id",
+        &ids,
+        |r| r.product_id,
+    )
+    .await?;
+    let prices = batch_by_ids::<ProductIndexPrice, _, _>(
+        pool,
+        "SELECT * FROM catalog_product_index_price WHERE entity_id IN",
+        "entity_id, customer_group_id, website_id",
+        &ids,
+        |r| r.entity_id,
+    )
+    .await?;
     let category_links = batch_by_ids::<entity::category::CategoryProduct, _, _>(
         pool,
         "SELECT * FROM catalog_category_product WHERE product_id IN",
@@ -168,11 +251,21 @@ async fn batch_flatten(
             text: text.get(&id).cloned().unwrap_or_default(),
             datetime: datetime.get(&id).cloned().unwrap_or_default(),
         };
-        let category_ids: Vec<u64> = category_links.get(&id).map(|links| links.iter().map(|l| l.category_id).collect()).unwrap_or_default();
+        let category_ids: Vec<u64> = category_links
+            .get(&id)
+            .map(|links| links.iter().map(|l| l.category_id).collect())
+            .unwrap_or_default();
         let stock_item = stock.get(&id).and_then(|v| v.first());
         let index_prices = prices.get(&id).cloned().unwrap_or_default();
 
-        let flat = flatten_product(product, &rows, code_map, &category_ids, stock_item, &index_prices);
+        let flat = flatten_product(
+            product,
+            &rows,
+            code_map,
+            &category_ids,
+            stock_item,
+            &index_prices,
+        );
         out.insert(id, Value::Object(flat));
     }
     Ok(out)
@@ -192,9 +285,13 @@ pub async fn fetch_flat_by_id(
     if let Some(cached) = cache.get(bypass_cache, store_id, entity_id) {
         return Ok(Some(cached));
     }
-    let Some(product) = find_by_id(&pool, entity_id).await? else { return Ok(None) };
+    let Some(product) = find_by_id(&pool, entity_id).await? else {
+        return Ok(None);
+    };
     let flattened = batch_flatten(&pool, code_map, std::slice::from_ref(&product)).await?;
-    let Some(flat) = flattened.into_values().next() else { return Ok(None) };
+    let Some(flat) = flattened.into_values().next() else {
+        return Ok(None);
+    };
     cache.put(bypass_cache, store_id, entity_id, flat.clone());
     Ok(Some(flat))
 }
@@ -239,7 +336,10 @@ pub async fn fetch_flat_list(
         }
     }
 
-    Ok(products.iter().filter_map(|p| results.get(&p.entity_id).cloned()).collect())
+    Ok(products
+        .iter()
+        .filter_map(|p| results.get(&p.entity_id).cloned())
+        .collect())
 }
 
 /// Fetches and flattens a specific set of products by ID, preserving the
@@ -268,11 +368,17 @@ pub async fn fetch_flat_by_ids(
     }
 
     if !missing_ids.is_empty() {
-        let products = batch_by_ids::<Product, _, _>(&pool, "SELECT * FROM catalog_product_entity WHERE entity_id IN", "entity_id", &missing_ids, |p| p.entity_id)
-            .await?
-            .into_values()
-            .flatten()
-            .collect::<Vec<_>>();
+        let products = batch_by_ids::<Product, _, _>(
+            &pool,
+            "SELECT * FROM catalog_product_entity WHERE entity_id IN",
+            "entity_id",
+            &missing_ids,
+            |p| p.entity_id,
+        )
+        .await?
+        .into_values()
+        .flatten()
+        .collect::<Vec<_>>();
         let fetched = batch_flatten(&pool, code_map, &products).await?;
         for (id, flat) in fetched {
             cache.put(false, store_id, id, flat.clone());
@@ -280,7 +386,10 @@ pub async fn fetch_flat_by_ids(
         }
     }
 
-    Ok(ids.iter().filter_map(|id| results.get(id).cloned()).collect())
+    Ok(ids
+        .iter()
+        .filter_map(|id| results.get(id).cloned())
+        .collect())
 }
 
 #[cfg(test)]
@@ -289,9 +398,14 @@ mod tests {
 
     #[tokio::test]
     async fn crud_round_trip_against_live_db() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-CRUD-TEST'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-CRUD-TEST'")
+            .execute()
+            .await
+            .unwrap();
 
         let input = ProductInput {
             attribute_set_id: 4,
@@ -305,24 +419,41 @@ mod tests {
         let found = find_by_id(&pool, id).await.unwrap().unwrap();
         assert_eq!(found.sku, "RUST-REPO-CRUD-TEST");
 
-        let updated_input = ProductInput { sku: "RUST-REPO-CRUD-TEST-RENAMED".into(), ..input };
+        let updated_input = ProductInput {
+            sku: "RUST-REPO-CRUD-TEST-RENAMED".into(),
+            ..input
+        };
         assert!(update(&pool, id, &updated_input).await.unwrap());
         let found = find_by_id(&pool, id).await.unwrap().unwrap();
         assert_eq!(found.sku, "RUST-REPO-CRUD-TEST-RENAMED");
 
         assert!(delete(&pool, id).await.unwrap());
         assert!(find_by_id(&pool, id).await.unwrap().is_none());
-        assert!(!delete(&pool, id).await.unwrap(), "deleting an already-gone id reports not-found");
+        assert!(
+            !delete(&pool, id).await.unwrap(),
+            "deleting an already-gone id reports not-found"
+        );
     }
 
     #[tokio::test]
     async fn search_ids_matches_sku_and_name() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-SEARCH-TEST'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku = 'RUST-REPO-SEARCH-TEST'")
+            .execute()
+            .await
+            .unwrap();
         let id = create(
             &pool,
-            &ProductInput { attribute_set_id: 4, type_id: "simple".into(), sku: "RUST-REPO-SEARCH-TEST".into(), has_options: 0, required_options: 0 },
+            &ProductInput {
+                attribute_set_id: 4,
+                type_id: "simple".into(),
+                sku: "RUST-REPO-SEARCH-TEST".into(),
+                has_options: 0,
+                required_options: 0,
+            },
         )
         .await
         .unwrap();
@@ -335,43 +466,73 @@ mod tests {
             .await
             .unwrap();
 
-        let by_sku = search_ids(&pool, name_attr_id, "REPO-SEARCH-TEST").await.unwrap();
+        let by_sku = search_ids(&pool, name_attr_id, "REPO-SEARCH-TEST")
+            .await
+            .unwrap();
         assert!(by_sku.contains(&id), "should match by SKU substring");
 
-        let by_name = search_ids(&pool, name_attr_id, "Search Widget").await.unwrap();
+        let by_name = search_ids(&pool, name_attr_id, "Search Widget")
+            .await
+            .unwrap();
         assert!(by_name.contains(&id), "should match by name substring");
 
-        let no_match = search_ids(&pool, name_attr_id, "definitely-not-a-real-query-xyz").await.unwrap();
+        let no_match = search_ids(&pool, name_attr_id, "definitely-not-a-real-query-xyz")
+            .await
+            .unwrap();
         assert!(!no_match.contains(&id));
 
-        pool.query("DELETE FROM catalog_product_entity_varchar WHERE entity_id = ?").bind(id).execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity_varchar WHERE entity_id = ?")
+            .bind(id)
+            .execute()
+            .await
+            .unwrap();
         delete(&pool, id).await.unwrap();
     }
 
     #[tokio::test]
     async fn fetch_flat_by_id_returns_none_for_unknown_id() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let cache = FlatCache::new();
         let code_map = load_attribute_code_map(&pool).await.unwrap();
-        let result = fetch_flat_by_id(&pool, &cache, &code_map, 0, 999_999_999, true).await.unwrap();
+        let result = fetch_flat_by_id(&pool, &cache, &code_map, 0, 999_999_999, true)
+            .await
+            .unwrap();
         assert!(result.is_none());
     }
 
     #[tokio::test]
     async fn fetch_flat_list_and_by_ids_agree_and_populate_cache() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let cache = FlatCache::new();
         let code_map = load_attribute_code_map(&pool).await.unwrap();
 
-        let list = fetch_flat_list(&pool, &cache, &code_map, 0, 5, false).await.unwrap();
-        assert!(!list.is_empty(), "seed data must have at least a few products");
+        let list = fetch_flat_list(&pool, &cache, &code_map, 0, 5, false)
+            .await
+            .unwrap();
+        assert!(
+            !list.is_empty(),
+            "seed data must have at least a few products"
+        );
         // limit > 0 must bypass the cache per Go's documented behavior.
         assert_eq!(cache.len_for_store(0), 0);
 
-        let ids: Vec<u64> = list.iter().map(|v| v["entity_id"].as_u64().unwrap()).collect();
-        let by_ids = fetch_flat_by_ids(&pool, &cache, &code_map, 0, &ids).await.unwrap();
+        let ids: Vec<u64> = list
+            .iter()
+            .map(|v| v["entity_id"].as_u64().unwrap())
+            .collect();
+        let by_ids = fetch_flat_by_ids(&pool, &cache, &code_map, 0, &ids)
+            .await
+            .unwrap();
         assert_eq!(by_ids.len(), ids.len());
-        assert_eq!(cache.len_for_store(0), ids.len(), "by-id fetch populates the cache");
+        assert_eq!(
+            cache.len_for_store(0),
+            ids.len(),
+            "by-id fetch populates the cache"
+        );
 
         for (a, b) in list.iter().zip(by_ids.iter()) {
             assert_eq!(a["sku"], b["sku"]);
@@ -380,13 +541,17 @@ mod tests {
 
     #[tokio::test]
     async fn force_bypass_prevents_cache_population_even_with_unbounded_limit() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
         let cache = FlatCache::new();
         let code_map = load_attribute_code_map(&pool).await.unwrap();
 
         // limit=0 (unbounded) would normally populate the cache; force_bypass=true
         // (PRODUCT_FLAT_CACHE=off) must override that.
-        let list = fetch_flat_list(&pool, &cache, &code_map, 0, 0, true).await.unwrap();
+        let list = fetch_flat_list(&pool, &cache, &code_map, 0, 0, true)
+            .await
+            .unwrap();
         assert!(!list.is_empty());
         assert_eq!(cache.len_for_store(0), 0);
     }

@@ -30,7 +30,11 @@ pub struct BucketedEav {
 
 impl BucketedEav {
     pub fn total_len(&self) -> usize {
-        self.varchar.len() + self.int.len() + self.decimal.len() + self.text.len() + self.datetime.len()
+        self.varchar.len()
+            + self.int.len()
+            + self.decimal.len()
+            + self.text.len()
+            + self.datetime.len()
     }
 }
 
@@ -63,10 +67,14 @@ pub fn bucket_rows(
 
     for row in &csv.rows {
         let Some(sku) = csv.sku(row) else { continue };
-        let Some(&entity_id) = sku_to_id.get(sku) else { continue };
+        let Some(&entity_id) = sku_to_id.get(sku) else {
+            continue;
+        };
 
         for &(col, code, meta) in &known_cols {
-            let Some(raw) = csv.field(row, col) else { continue };
+            let Some(raw) = csv.field(row, col) else {
+                continue;
+            };
 
             match meta.backend_type {
                 BackendType::Varchar => out.varchar.push(EavValue {
@@ -82,15 +90,30 @@ pub fn bucket_rows(
                     value: raw.to_string(),
                 }),
                 BackendType::Int => match parse_int_value(raw) {
-                    Ok(value) => out.int.push(EavValue { entity_id, attribute_id: meta.id, store_id, value }),
+                    Ok(value) => out.int.push(EavValue {
+                        entity_id,
+                        attribute_id: meta.id,
+                        store_id,
+                        value,
+                    }),
                     Err(msg) => warnings.push(format!("sku={sku} attribute={code}: {msg}")),
                 },
                 BackendType::Decimal => match parse_decimal_value(raw) {
-                    Ok(value) => out.decimal.push(EavValue { entity_id, attribute_id: meta.id, store_id, value }),
+                    Ok(value) => out.decimal.push(EavValue {
+                        entity_id,
+                        attribute_id: meta.id,
+                        store_id,
+                        value,
+                    }),
                     Err(msg) => warnings.push(format!("sku={sku} attribute={code}: {msg}")),
                 },
                 BackendType::Datetime => match parse_datetime_value(raw) {
-                    Ok(value) => out.datetime.push(EavValue { entity_id, attribute_id: meta.id, store_id, value }),
+                    Ok(value) => out.datetime.push(EavValue {
+                        entity_id,
+                        attribute_id: meta.id,
+                        store_id,
+                        value,
+                    }),
                     Err(msg) => warnings.push(format!("sku={sku} attribute={code}: {msg}")),
                 },
             }
@@ -146,10 +169,42 @@ mod tests {
         let (bucketed, warnings) = bucket_rows(&csv, &sku_to_id, &attrs, 0);
 
         assert!(warnings.is_empty());
-        assert_eq!(bucketed.varchar, vec![EavValue { entity_id: 42, attribute_id: 1, store_id: 0, value: "Widget".into() }]);
-        assert_eq!(bucketed.int, vec![EavValue { entity_id: 42, attribute_id: 2, store_id: 0, value: 7 }]);
-        assert_eq!(bucketed.decimal, vec![EavValue { entity_id: 42, attribute_id: 3, store_id: 0, value: 9.99 }]);
-        assert_eq!(bucketed.text, vec![EavValue { entity_id: 42, attribute_id: 4, store_id: 0, value: "A nice widget".into() }]);
+        assert_eq!(
+            bucketed.varchar,
+            vec![EavValue {
+                entity_id: 42,
+                attribute_id: 1,
+                store_id: 0,
+                value: "Widget".into()
+            }]
+        );
+        assert_eq!(
+            bucketed.int,
+            vec![EavValue {
+                entity_id: 42,
+                attribute_id: 2,
+                store_id: 0,
+                value: 7
+            }]
+        );
+        assert_eq!(
+            bucketed.decimal,
+            vec![EavValue {
+                entity_id: 42,
+                attribute_id: 3,
+                store_id: 0,
+                value: 9.99
+            }]
+        );
+        assert_eq!(
+            bucketed.text,
+            vec![EavValue {
+                entity_id: 42,
+                attribute_id: 4,
+                store_id: 0,
+                value: "A nice widget".into()
+            }]
+        );
         assert_eq!(bucketed.datetime.len(), 1);
         assert_eq!(bucketed.total_len(), 5);
     }
@@ -189,7 +244,11 @@ mod tests {
         let attrs = AttributesByCode::build(&[attr(1, "name", "varchar"), attr(2, "color", "int")]);
         let sku_to_id = HashMap::from([("SKU-1".to_string(), 1u64)]);
         let (bucketed, warnings) = bucket_rows(&csv, &sku_to_id, &attrs, 0);
-        assert_eq!(bucketed.varchar.len(), 1, "the valid varchar column should still be imported");
+        assert_eq!(
+            bucketed.varchar.len(),
+            1,
+            "the valid varchar column should still be imported"
+        );
         assert_eq!(bucketed.int.len(), 0);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("sku=SKU-1"));
@@ -199,7 +258,10 @@ mod tests {
     #[test]
     fn invalid_decimal_and_datetime_each_produce_a_warning() {
         let csv = parse("sku,price,special_from_date\nSKU-1,not-a-price,not-a-date\n");
-        let attrs = AttributesByCode::build(&[attr(1, "price", "decimal"), attr(2, "special_from_date", "datetime")]);
+        let attrs = AttributesByCode::build(&[
+            attr(1, "price", "decimal"),
+            attr(2, "special_from_date", "datetime"),
+        ]);
         let sku_to_id = HashMap::from([("SKU-1".to_string(), 1u64)]);
         let (bucketed, warnings) = bucket_rows(&csv, &sku_to_id, &attrs, 0);
         assert_eq!(bucketed.total_len(), 0);

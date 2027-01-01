@@ -17,7 +17,8 @@ pub async fn lookup_existing_skus(
     let pool = pool.into();
 
     for chunk in skus.chunks(batch_size.max(1)) {
-        let mut query = pool.query("SELECT entity_id, sku FROM catalog_product_entity WHERE sku IN ");
+        let mut query =
+            pool.query("SELECT entity_id, sku FROM catalog_product_entity WHERE sku IN ");
         query.push_list(chunk);
         for (entity_id, sku) in query.fetch_all::<(Int, String)>().await? {
             map.insert(sku, entity_id.try_into().map_err(sqlx::Error::Decode)?);
@@ -49,10 +50,15 @@ mod tests {
     /// with no DB available.
     #[tokio::test]
     async fn looks_up_existing_skus_against_live_db() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
         // The seed data always creates SAMPLE-SKU-0000.
-        let skus = vec!["SAMPLE-SKU-0000".to_string(), "DEFINITELY-NOT-A-REAL-SKU".to_string()];
+        let skus = vec![
+            "SAMPLE-SKU-0000".to_string(),
+            "DEFINITELY-NOT-A-REAL-SKU".to_string(),
+        ];
         let found = lookup_existing_skus(&pool, &skus, 500).await.unwrap();
 
         assert!(found.contains_key("SAMPLE-SKU-0000"));

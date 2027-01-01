@@ -93,20 +93,44 @@ mod tests {
 
     #[test]
     fn product_table_names_match_magento_schema() {
-        assert_eq!(BackendType::Varchar.product_table(), "catalog_product_entity_varchar");
-        assert_eq!(BackendType::Int.product_table(), "catalog_product_entity_int");
-        assert_eq!(BackendType::Decimal.product_table(), "catalog_product_entity_decimal");
-        assert_eq!(BackendType::Text.product_table(), "catalog_product_entity_text");
-        assert_eq!(BackendType::Datetime.product_table(), "catalog_product_entity_datetime");
+        assert_eq!(
+            BackendType::Varchar.product_table(),
+            "catalog_product_entity_varchar"
+        );
+        assert_eq!(
+            BackendType::Int.product_table(),
+            "catalog_product_entity_int"
+        );
+        assert_eq!(
+            BackendType::Decimal.product_table(),
+            "catalog_product_entity_decimal"
+        );
+        assert_eq!(
+            BackendType::Text.product_table(),
+            "catalog_product_entity_text"
+        );
+        assert_eq!(
+            BackendType::Datetime.product_table(),
+            "catalog_product_entity_datetime"
+        );
     }
 
     #[test]
     fn category_table_is_none_for_decimal_and_datetime() {
         assert_eq!(BackendType::Decimal.category_table(), None);
         assert_eq!(BackendType::Datetime.category_table(), None);
-        assert_eq!(BackendType::Varchar.category_table(), Some("catalog_category_entity_varchar"));
-        assert_eq!(BackendType::Int.category_table(), Some("catalog_category_entity_int"));
-        assert_eq!(BackendType::Text.category_table(), Some("catalog_category_entity_text"));
+        assert_eq!(
+            BackendType::Varchar.category_table(),
+            Some("catalog_category_entity_varchar")
+        );
+        assert_eq!(
+            BackendType::Int.category_table(),
+            Some("catalog_category_entity_int")
+        );
+        assert_eq!(
+            BackendType::Text.category_table(),
+            Some("catalog_category_entity_text")
+        );
     }
 
     #[test]

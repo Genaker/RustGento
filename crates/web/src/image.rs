@@ -55,14 +55,24 @@ pub async fn show(Query(q): Query<ImageQuery>) -> Response {
     };
     let img = match image::load_from_memory(&source_bytes) {
         Ok(img) => img,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("failed to decode image: {e}")).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("failed to decode image: {e}"),
+            )
+                .into_response()
+        }
     };
 
     let resized = resize(img, width, height);
 
     let mut out = Vec::new();
     if let Err(e) = resized.write_to(&mut std::io::Cursor::new(&mut out), format) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("failed to encode image: {e}")).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to encode image: {e}"),
+        )
+            .into_response();
     }
     // Best-effort: a warm cache saves the next request a resize/encode
     // round trip, but a write failure (e.g. read-only filesystem) shouldn't
@@ -75,15 +85,30 @@ pub async fn show(Query(q): Query<ImageQuery>) -> Response {
 }
 
 fn cached_response(content_type: &'static str, bytes: Vec<u8>) -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], bytes).into_response()
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 async fn fetch_source(src: &str) -> Result<Vec<u8>, (StatusCode, &'static str)> {
     if src.starts_with("http://") || src.starts_with("https://") {
-        let resp = reqwest::get(src).await.map_err(|_| (StatusCode::NOT_FOUND, "failed to fetch remote image"))?;
-        resp.bytes().await.map(|b| b.to_vec()).map_err(|_| (StatusCode::BAD_GATEWAY, "failed to read remote image body"))
+        let resp = reqwest::get(src)
+            .await
+            .map_err(|_| (StatusCode::NOT_FOUND, "failed to fetch remote image"))?;
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|_| (StatusCode::BAD_GATEWAY, "failed to read remote image body"))
     } else {
-        tokio::fs::read(src).await.map_err(|_| (StatusCode::NOT_FOUND, "image not found"))
+        tokio::fs::read(src)
+            .await
+            .map_err(|_| (StatusCode::NOT_FOUND, "image not found"))
     }
 }
 
@@ -119,7 +144,11 @@ mod tests {
     use image::GenericImageView;
 
     fn solid(w: u32, h: u32) -> DynamicImage {
-        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255])))
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([10, 20, 30, 255]),
+        ))
     }
 
     #[test]

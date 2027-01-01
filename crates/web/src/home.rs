@@ -6,8 +6,18 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
 pub async fn show(State(state): State<WebState>) -> Response {
-    let product_count: i64 = state.pool.query("SELECT COUNT(*) FROM catalog_product_entity").fetch_scalar().await.unwrap_or(0);
-    let category_count: i64 = state.pool.query("SELECT COUNT(*) FROM catalog_category_entity").fetch_scalar().await.unwrap_or(0);
+    let product_count: i64 = state
+        .pool
+        .query("SELECT COUNT(*) FROM catalog_product_entity")
+        .fetch_scalar()
+        .await
+        .unwrap_or(0);
+    let category_count: i64 = state
+        .pool
+        .query("SELECT COUNT(*) FROM catalog_category_entity")
+        .fetch_scalar()
+        .await
+        .unwrap_or(0);
     let featured_category_id: Option<u64> = state
         .pool
         .query("SELECT category_id FROM catalog_category_product GROUP BY category_id ORDER BY COUNT(*) DESC, category_id LIMIT 1")

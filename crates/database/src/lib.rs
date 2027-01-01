@@ -3,10 +3,14 @@
 //! placeholders, upserts, new ids, parameter types and column decoding. The
 //! other crates write SQL that is valid on both.
 
+mod meter;
 mod query;
+mod rows;
 mod types;
 
+pub use meter::{server_timing, Meter, Part};
 pub use query::{Query, Record, Values};
+pub use rows::{Arg, Fields, Row};
 pub use types::{Int, Param, Real, Scalar, Timestamp};
 
 use sqlx::mysql::MySqlPoolOptions;
@@ -57,9 +61,19 @@ impl Db {
     /// `timeout`.
     pub async fn connect(url: &str, timeout: Duration) -> Result<Self, sqlx::Error> {
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            Ok(Db::Postgres(PgPoolOptions::new().acquire_timeout(timeout).connect(url).await?))
+            Ok(Db::Postgres(
+                PgPoolOptions::new()
+                    .acquire_timeout(timeout)
+                    .connect(url)
+                    .await?,
+            ))
         } else {
-            Ok(Db::MySql(MySqlPoolOptions::new().acquire_timeout(timeout).connect(url).await?))
+            Ok(Db::MySql(
+                MySqlPoolOptions::new()
+                    .acquire_timeout(timeout)
+                    .connect(url)
+                    .await?,
+            ))
         }
     }
 
@@ -77,6 +91,21 @@ impl Db {
         }
     }
 
+    /// Rows as JSON objects, of SQL with `:name` parameters (see [`args!`]).
+    pub async fn select(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Vec<Row>, sqlx::Error> {
+        let started = std::time::Instant::now();
+        let rows = rows::bind_named(self.query(""), sql, args)?
+            .fetch_rows()
+            .await;
+        Meter::add("sql", sql, started);
+        rows
+    }
+
+    /// The first row of [`Db::select`].
+    pub async fn one(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Option<Row>, sqlx::Error> {
+        Ok(self.select(sql, args).await?.into_iter().next())
+    }
+
     pub async fn begin(&self) -> Result<Tx, sqlx::Error> {
         Ok(match self {
             Db::MySql(pool) => Tx::MySql(pool.begin().await?),
@@ -87,7 +116,11 @@ impl Db {
     /// The rows to put into a batched upsert. MySQL accepts the same key
     /// twice in one statement and keeps the last row; Postgres rejects the
     /// statement, so there the earlier rows are left out.
-    pub fn upsert_rows<'r, T, K: Eq + Hash>(&self, rows: &'r [T], key: impl Fn(&T) -> K) -> Vec<&'r T> {
+    pub fn upsert_rows<'r, T, K: Eq + Hash>(
+        &self,
+        rows: &'r [T],
+        key: impl Fn(&T) -> K,
+    ) -> Vec<&'r T> {
         match self.driver() {
             Driver::MySql => rows.iter().collect(),
             Driver::Postgres => last_by_key(rows, key),
@@ -96,11 +129,19 @@ impl Db {
 }
 
 fn last_by_key<T, K: Eq + Hash>(rows: &[T], key: impl Fn(&T) -> K) -> Vec<&T> {
-    let last: HashMap<K, usize> = rows.iter().enumerate().map(|(i, row)| (key(row), i)).collect();
+    let last: HashMap<K, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (key(row), i))
+        .collect();
     if last.len() == rows.len() {
         return rows.iter().collect();
     }
-    rows.iter().enumerate().filter(|(i, row)| last[&key(row)] == *i).map(|(_, row)| row).collect()
+    rows.iter()
+        .enumerate()
+        .filter(|(i, row)| last[&key(row)] == *i)
+        .map(|(_, row)| row)
+        .collect()
 }
 
 impl From<MySqlPool> for Db {
@@ -162,7 +203,10 @@ mod tests {
     #[test]
     fn last_by_key_keeps_the_last_row_of_each_key_in_order() {
         let rows = [(1, "a"), (2, "b"), (1, "c"), (3, "d")];
-        assert_eq!(last_by_key(&rows, |r| r.0), vec![&(2, "b"), &(1, "c"), &(3, "d")]);
+        assert_eq!(
+            last_by_key(&rows, |r| r.0),
+            vec![&(2, "b"), &(1, "c"), &(3, "d")]
+        );
     }
 
     #[test]

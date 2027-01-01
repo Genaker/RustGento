@@ -3,7 +3,11 @@
 /// `__Store` GraphQL variable in the request body, then the `__Store` query
 /// parameter. The first source that parses to a valid `u16` wins; falls
 /// back to `0` (the default/admin store) if none do.
-pub fn resolve_store_id(header: Option<&str>, body_variable: Option<&str>, query_param: Option<&str>) -> u16 {
+pub fn resolve_store_id(
+    header: Option<&str>,
+    body_variable: Option<&str>,
+    query_param: Option<&str>,
+) -> u16 {
     header
         .and_then(|s| s.parse().ok())
         .or_else(|| body_variable.and_then(|s| s.parse().ok()))
@@ -38,6 +42,9 @@ mod tests {
     #[test]
     fn falls_through_on_unparseable_values() {
         assert_eq!(resolve_store_id(Some("not-a-number"), Some("3"), None), 3);
-        assert_eq!(resolve_store_id(Some("not-a-number"), Some("also-not-a-number"), Some("4")), 4);
+        assert_eq!(
+            resolve_store_id(Some("not-a-number"), Some("also-not-a-number"), Some("4")),
+            4
+        );
     }
 }

@@ -27,16 +27,30 @@ async fn health() -> StatusCode {
 /// `/api/*` behind auth, all wrapped in the timing-header middleware and
 /// gzip compression/decompression.
 pub fn build_router(state: AppState) -> Router {
-    let mut api = Router::new().nest("/products", products::router()).merge(categories::router()).nest("/stock", stock::router());
+    let mut api = Router::new()
+        .nest("/products", products::router())
+        .merge(categories::router())
+        .nest("/stock", stock::router());
 
     api = match AuthType::from_env() {
         AuthType::Basic => {
-            let cfg = middleware::BasicAuthConfig { user: std::env::var("API_USER").unwrap_or_default(), pass: std::env::var("API_PASS").unwrap_or_default() };
-            api.layer(axum::middleware::from_fn_with_state(cfg, middleware::basic_auth))
+            let cfg = middleware::BasicAuthConfig {
+                user: std::env::var("API_USER").unwrap_or_default(),
+                pass: std::env::var("API_PASS").unwrap_or_default(),
+            };
+            api.layer(axum::middleware::from_fn_with_state(
+                cfg,
+                middleware::basic_auth,
+            ))
         }
         AuthType::Key | AuthType::Token => {
-            let cfg = middleware::KeyAuthConfig { api_key: std::env::var("API_KEY").unwrap_or_default() };
-            api.layer(axum::middleware::from_fn_with_state(cfg, middleware::key_auth))
+            let cfg = middleware::KeyAuthConfig {
+                api_key: std::env::var("API_KEY").unwrap_or_default(),
+            };
+            api.layer(axum::middleware::from_fn_with_state(
+                cfg,
+                middleware::key_auth,
+            ))
         }
     };
 
@@ -66,11 +80,24 @@ mod tests {
     #[tokio::test]
     async fn health_is_unauthenticated_and_timing_instrumented() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let Some(state) = test_support::test_state().await else { return };
+        let Some(state) = test_support::test_state().await else {
+            return;
+        };
         let app = build_router(state);
-        let response = app.oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.headers().contains_key("X-Page-Generation-Time-ms"), "the full router must apply the timing middleware");
+        assert!(
+            response.headers().contains_key("X-Page-Generation-Time-ms"),
+            "the full router must apply the timing middleware"
+        );
     }
 
     #[tokio::test]
@@ -80,10 +107,24 @@ mod tests {
         std::env::set_var("API_USER", "admin");
         std::env::set_var("API_PASS", "secret");
 
-        let Some(state) = test_support::test_state().await else { return };
+        let Some(state) = test_support::test_state().await else {
+            return;
+        };
         let app = build_router(state);
-        let response = app.oneshot(Request::builder().uri("/api/products?limit=1").body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "the auth skip-list must still apply once nested under the full app");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/products?limit=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the auth skip-list must still apply once nested under the full app"
+        );
 
         std::env::remove_var("AUTH_TYPE");
         std::env::remove_var("API_USER");

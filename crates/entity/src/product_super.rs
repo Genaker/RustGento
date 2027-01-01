@@ -40,14 +40,26 @@ mod tests {
 
     #[test]
     fn product_super_attribute_round_trip() {
-        let a = ProductSuperAttribute { product_super_attribute_id: 1, product_id: 5, attribute_id: 92, position: 0 };
+        let a = ProductSuperAttribute {
+            product_super_attribute_id: 1,
+            product_id: 5,
+            attribute_id: 92,
+            position: 0,
+        };
         let json = serde_json::to_string(&a).unwrap();
-        assert_eq!(serde_json::from_str::<ProductSuperAttribute>(&json).unwrap(), a);
+        assert_eq!(
+            serde_json::from_str::<ProductSuperAttribute>(&json).unwrap(),
+            a
+        );
     }
 
     #[test]
     fn product_super_link_round_trip() {
-        let l = ProductSuperLink { link_id: 1, product_id: 6, parent_id: 5 };
+        let l = ProductSuperLink {
+            link_id: 1,
+            product_id: 6,
+            parent_id: 5,
+        };
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<ProductSuperLink>(&json).unwrap(), l);
     }

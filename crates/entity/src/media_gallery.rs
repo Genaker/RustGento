@@ -44,13 +44,22 @@ mod tests {
             disabled: 0,
         };
         let json = serde_json::to_string(&g).unwrap();
-        assert_eq!(serde_json::from_str::<ProductMediaGallery>(&json).unwrap(), g);
+        assert_eq!(
+            serde_json::from_str::<ProductMediaGallery>(&json).unwrap(),
+            g
+        );
     }
 
     #[test]
     fn value_to_entity_round_trip() {
-        let l = ProductMediaGalleryValueToEntity { entity_id: 5, value_id: 1 };
+        let l = ProductMediaGalleryValueToEntity {
+            entity_id: 5,
+            value_id: 1,
+        };
         let json = serde_json::to_string(&l).unwrap();
-        assert_eq!(serde_json::from_str::<ProductMediaGalleryValueToEntity>(&json).unwrap(), l);
+        assert_eq!(
+            serde_json::from_str::<ProductMediaGalleryValueToEntity>(&json).unwrap(),
+            l
+        );
     }
 }

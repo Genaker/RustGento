@@ -13,7 +13,16 @@ use axum::response::{Html, IntoResponse, Response};
 const BREADCRUMB_EXCLUDED_IDS: [u64; 3] = [0, 1, 2];
 
 pub async fn show(State(state): State<WebState>, Path(entity_id): Path<u64>) -> Response {
-    let flat = match repository::product_db::fetch_flat_by_id(&state.pool, &state.product_cache, &state.product_code_map, 0, entity_id, false).await {
+    let flat = match repository::product_db::fetch_flat_by_id(
+        &state.pool,
+        &state.product_cache,
+        &state.product_code_map,
+        0,
+        entity_id,
+        false,
+    )
+    .await
+    {
         Ok(Some(flat)) => flat,
         Ok(None) => return (StatusCode::NOT_FOUND, "Product not found").into_response(),
         Err(e) => {
@@ -22,13 +31,25 @@ pub async fn show(State(state): State<WebState>, Path(entity_id): Path<u64>) -> 
         }
     };
 
-    let category_ids: Vec<u64> = flat.get("category_ids").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
+    let category_ids: Vec<u64> = flat
+        .get("category_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect())
+        .unwrap_or_default();
     let breadcrumbs = match category_ids.last() {
         Some(&last_category_id) => build_breadcrumbs(&state, last_category_id).await,
         None => Vec::new(),
     };
 
-    let gallery: Vec<String> = flat.get("media_gallery").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|v| v.get("value")?.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let gallery: Vec<String> = flat
+        .get("media_gallery")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.get("value")?.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let index_prices: Vec<IndexPriceRow> = flat
         .get("index_prices")
@@ -97,13 +118,17 @@ pub async fn show(State(state): State<WebState>, Path(entity_id): Path<u64>) -> 
 /// final crumb, resolving each segment's display name -- mirrors Go's
 /// `buildCategoryBreadcrumbs`.
 async fn build_breadcrumbs(state: &WebState, last_category_id: u64) -> Vec<Breadcrumb> {
-    let Ok(Some(category)) = repository::category_db::find_by_id(&state.pool, last_category_id).await else {
+    let Ok(Some(category)) =
+        repository::category_db::find_by_id(&state.pool, last_category_id).await
+    else {
         return Vec::new();
     };
 
     let mut ids: Vec<u64> = Vec::new();
     for part in category.path.split('/') {
-        let Ok(id) = part.parse::<u64>() else { continue };
+        let Ok(id) = part.parse::<u64>() else {
+            continue;
+        };
         if BREADCRUMB_EXCLUDED_IDS.contains(&id) {
             continue;
         }
@@ -115,9 +140,24 @@ async fn build_breadcrumbs(state: &WebState, last_category_id: u64) -> Vec<Bread
 
     let mut breadcrumbs = Vec::with_capacity(ids.len());
     for id in ids {
-        if let Ok(Some(flat)) = repository::category_db::fetch_flat_by_id(&state.pool, &state.category_cache, &state.category_meta, 0, id).await {
-            let name = flat.get("name").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| id.to_string());
-            breadcrumbs.push(Breadcrumb { entity_id: id, name });
+        if let Ok(Some(flat)) = repository::category_db::fetch_flat_by_id(
+            &state.pool,
+            &state.category_cache,
+            &state.category_meta,
+            0,
+            id,
+        )
+        .await
+        {
+            let name = flat
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| id.to_string());
+            breadcrumbs.push(Breadcrumb {
+                entity_id: id,
+                name,
+            });
         }
     }
     breadcrumbs

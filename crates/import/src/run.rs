@@ -1,14 +1,21 @@
 use crate::attributes::AttributesByCode;
-use crate::bundle::{bundle_selection_skus, collect_bundle_options, flush_bundle_options, option_count as bundle_option_count, selection_count as bundle_selection_count};
+use crate::bundle::{
+    bundle_selection_skus, collect_bundle_options, flush_bundle_options,
+    option_count as bundle_option_count, selection_count as bundle_selection_count,
+};
 use crate::categories::{collect_categories, flush_categories};
 use crate::configurable::{collect_configurable, configurable_child_skus, flush_configurable};
 use crate::csv_parse::parse_csv;
-use crate::custom_options::{collect_custom_options, flush_custom_options, total_option_count as custom_option_count};
+use crate::custom_options::{
+    collect_custom_options, flush_custom_options, total_option_count as custom_option_count,
+};
 use crate::downloadable::{collect_downloadable, flush_downloadable};
 use crate::eav_bucket::{bucket_rows, BucketedEav};
 use crate::entities::{insert_new_products, NewProduct};
 use crate::error::ImportError;
-use crate::flush::{flush_datetime, flush_decimal, flush_int, flush_price, flush_stock, flush_text, flush_varchar};
+use crate::flush::{
+    flush_datetime, flush_decimal, flush_int, flush_price, flush_stock, flush_text, flush_varchar,
+};
 use crate::gallery::collect_gallery;
 use crate::gallery::flush_gallery as flush_gallery_rows;
 use crate::links::{collect_product_links, flush_product_links, link_sku_columns};
@@ -32,7 +39,11 @@ pub struct ImportOptions {
 
 impl Default for ImportOptions {
     fn default() -> Self {
-        ImportOptions { store_id: 0, batch_size: 500, attribute_set_id: 4 }
+        ImportOptions {
+            store_id: 0,
+            batch_size: 500,
+            attribute_set_id: 4,
+        }
     }
 }
 
@@ -83,7 +94,12 @@ pub async fn import_products<R: Read>(
 
 /// `write_mode` picks how the 5 EAV value tables are written on Postgres; it
 /// changes nothing on MySQL.
-pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOptions, write_mode: PgWriteMode) -> Result<ImportResult, ImportError> {
+pub(crate) async fn run_import<R: Read>(
+    pool: &Db,
+    reader: R,
+    opts: ImportOptions,
+    write_mode: PgWriteMode,
+) -> Result<ImportResult, ImportError> {
     let total_start = Instant::now();
     let mut db_time = Duration::ZERO;
 
@@ -91,7 +107,11 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
     let total_rows = csv.rows.len();
 
     let attrs_start = Instant::now();
-    let attrs: Vec<EavAttribute> = pool.query("SELECT * FROM eav_attribute WHERE entity_type_id = ?").bind(PRODUCT_ENTITY_TYPE_ID).fetch_all().await?;
+    let attrs: Vec<EavAttribute> = pool
+        .query("SELECT * FROM eav_attribute WHERE entity_type_id = ?")
+        .bind(PRODUCT_ENTITY_TYPE_ID)
+        .fetch_all()
+        .await?;
     db_time += attrs_start.elapsed();
     let attrs_by_code = AttributesByCode::build(&attrs);
 
@@ -128,16 +148,23 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
     // not the extra link/bundle/configurable-referenced SKUs also folded
     // into `skus` above -- those aren't part of this import's own product
     // set and must not inflate the updated count.
-    let updated_count = sku_type.keys().filter(|sku| sku_to_id.contains_key(**sku)).count();
+    let updated_count = sku_type
+        .keys()
+        .filter(|sku| sku_to_id.contains_key(**sku))
+        .count();
 
     let new_entries: Vec<NewProduct> = sku_type
         .iter()
         .filter(|(sku, _)| !sku_to_id.contains_key(**sku))
-        .map(|(sku, type_id)| NewProduct { sku: sku.to_string(), type_id: type_id.to_string() })
+        .map(|(sku, type_id)| NewProduct {
+            sku: sku.to_string(),
+            type_id: type_id.to_string(),
+        })
         .collect();
     let created_count = new_entries.len();
     if !new_entries.is_empty() {
-        let inserted = insert_new_products(pool, &new_entries, opts.attribute_set_id, opts.batch_size).await?;
+        let inserted =
+            insert_new_products(pool, &new_entries, opts.attribute_set_id, opts.batch_size).await?;
         sku_to_id.extend(inserted);
     }
     db_time += lookup_insert_start.elapsed();
@@ -150,9 +177,11 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
     let (tier_price_rows, tier_price_warnings) = collect_tier_prices(&csv, &sku_to_id);
     let (link_rows, link_warnings) = collect_product_links(&csv, &sku_to_id);
     let (custom_option_products, custom_option_warnings) = collect_custom_options(&csv, &sku_to_id);
-    let (downloadable_links, downloadable_samples, downloadable_touched, downloadable_warnings) = collect_downloadable(&csv, &sku_to_id);
+    let (downloadable_links, downloadable_samples, downloadable_touched, downloadable_warnings) =
+        collect_downloadable(&csv, &sku_to_id);
     let (bundle_products, bundle_warnings) = collect_bundle_options(&csv, &sku_to_id);
-    let (configurable_attrs, configurable_links, configurable_warnings) = collect_configurable(&csv, &sku_to_id, &attrs_by_code);
+    let (configurable_attrs, configurable_links, configurable_warnings) =
+        collect_configurable(&csv, &sku_to_id, &attrs_by_code);
     let gallery_rows = collect_gallery(&csv, &sku_to_id);
 
     warnings.extend(stock_warnings);
@@ -186,7 +215,13 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
     let configurable_link_count = configurable_links.len();
 
     let flush_start = Instant::now();
-    let BucketedEav { varchar, int, decimal, text, datetime } = eav;
+    let BucketedEav {
+        varchar,
+        int,
+        decimal,
+        text,
+        datetime,
+    } = eav;
     let batch_size = opts.batch_size;
 
     let mut tasks = tokio::task::JoinSet::new();
@@ -222,11 +257,22 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
 
     {
         let pool = pool.clone();
-        tasks.spawn(async move { flush_custom_options(&pool, &custom_option_products, batch_size).await });
+        tasks.spawn(async move {
+            flush_custom_options(&pool, &custom_option_products, batch_size).await
+        });
     }
     {
         let pool = pool.clone();
-        tasks.spawn(async move { flush_downloadable(&pool, &downloadable_links, &downloadable_samples, &downloadable_touched, batch_size).await });
+        tasks.spawn(async move {
+            flush_downloadable(
+                &pool,
+                &downloadable_links,
+                &downloadable_samples,
+                &downloadable_touched,
+                batch_size,
+            )
+            .await
+        });
     }
     {
         let pool = pool.clone();
@@ -234,7 +280,9 @@ pub(crate) async fn run_import<R: Read>(pool: &Db, reader: R, opts: ImportOption
     }
     {
         let pool = pool.clone();
-        tasks.spawn(async move { flush_configurable(&pool, &configurable_attrs, &configurable_links, batch_size).await });
+        tasks.spawn(async move {
+            flush_configurable(&pool, &configurable_attrs, &configurable_links, batch_size).await
+        });
     }
 
     while let Some(res) = tasks.join_next().await {
@@ -289,7 +337,9 @@ mod tests {
 
     #[tokio::test]
     async fn full_pipeline_creates_updates_and_flushes_against_live_db() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
         // Clean slate for this test's SKUs.
         pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-RUN-TEST-%'")
@@ -301,22 +351,37 @@ mod tests {
              RUST-IMPORT-RUN-TEST-1,Widget One,9.99,10,9.99\n\
              RUST-IMPORT-RUN-TEST-2,Widget Two,19.99,20,19.99\n";
 
-        let result = import_products(&pool, Cursor::new(csv_data.as_bytes().to_vec()), ImportOptions::default())
-            .await
-            .unwrap();
+        let result = import_products(
+            &pool,
+            Cursor::new(csv_data.as_bytes().to_vec()),
+            ImportOptions::default(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(result.total_rows, 2);
         assert_eq!(result.created, 2, "both SKUs are new");
         assert_eq!(result.updated, 0);
-        assert!(result.warnings.is_empty(), "warnings: {:?}", result.warnings);
+        assert!(
+            result.warnings.is_empty(),
+            "warnings: {:?}",
+            result.warnings
+        );
         assert_eq!(result.stock_count, 2);
         assert_eq!(result.price_count, 2);
-        assert!(result.total_eav_rows() >= 2, "at least the varchar/decimal attributes used above");
+        assert!(
+            result.total_eav_rows() >= 2,
+            "at least the varchar/decimal attributes used above"
+        );
 
         // Re-running against the same SKUs should now report updates, not creates.
-        let result2 = import_products(&pool, Cursor::new(csv_data.as_bytes().to_vec()), ImportOptions::default())
-            .await
-            .unwrap();
+        let result2 = import_products(
+            &pool,
+            Cursor::new(csv_data.as_bytes().to_vec()),
+            ImportOptions::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(result2.created, 0);
         assert_eq!(result2.updated, 2);
 
@@ -328,19 +393,33 @@ mod tests {
 
     #[tokio::test]
     async fn type_id_from_csv_is_respected_per_row() {
-        let Some(pool) = crate::test_support::test_pool().await else { return };
+        let Some(pool) = crate::test_support::test_pool().await else {
+            return;
+        };
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'")
+            .execute()
+            .await
+            .unwrap();
 
-        let csv_data = "sku,type_id\nRUST-IMPORT-TYPE-TEST-1,simple\nRUST-IMPORT-TYPE-TEST-2,configurable\n";
-        import_products(&pool, Cursor::new(csv_data.as_bytes().to_vec()), ImportOptions::default()).await.unwrap();
+        let csv_data =
+            "sku,type_id\nRUST-IMPORT-TYPE-TEST-1,simple\nRUST-IMPORT-TYPE-TEST-2,configurable\n";
+        import_products(
+            &pool,
+            Cursor::new(csv_data.as_bytes().to_vec()),
+            ImportOptions::default(),
+        )
+        .await
+        .unwrap();
 
-        let simple_type: String = pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+        let simple_type: String = pool
+            .query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
             .bind("RUST-IMPORT-TYPE-TEST-1")
             .fetch_scalar()
             .await
             .unwrap();
-        let config_type: String = pool.query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
+        let config_type: String = pool
+            .query("SELECT type_id FROM catalog_product_entity WHERE sku = ?")
             .bind("RUST-IMPORT-TYPE-TEST-2")
             .fetch_scalar()
             .await
@@ -348,6 +427,9 @@ mod tests {
         assert_eq!(simple_type, "simple");
         assert_eq!(config_type, "configurable");
 
-        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'").execute().await.unwrap();
+        pool.query("DELETE FROM catalog_product_entity WHERE sku LIKE 'RUST-IMPORT-TYPE-TEST-%'")
+            .execute()
+            .await
+            .unwrap();
     }
 }

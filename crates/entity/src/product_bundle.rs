@@ -13,7 +13,12 @@ pub fn is_valid_bundle_option_type(t: &str) -> bool {
 }
 
 fn valid_bundle_option_types() -> HashSet<&'static str> {
-    HashSet::from([BUNDLE_OPTION_SELECT, BUNDLE_OPTION_RADIO, BUNDLE_OPTION_CHECKBOX, BUNDLE_OPTION_MULTI])
+    HashSet::from([
+        BUNDLE_OPTION_SELECT,
+        BUNDLE_OPTION_RADIO,
+        BUNDLE_OPTION_CHECKBOX,
+        BUNDLE_OPTION_MULTI,
+    ])
 }
 
 /// Maps to `catalog_product_bundle_option` -- one choice group (e.g. "CPU",
@@ -77,7 +82,10 @@ mod tests {
             title: "CPU".into(),
         };
         let json = serde_json::to_string(&o).unwrap();
-        assert_eq!(serde_json::from_str::<ProductBundleOption>(&json).unwrap(), o);
+        assert_eq!(
+            serde_json::from_str::<ProductBundleOption>(&json).unwrap(),
+            o
+        );
     }
 
     #[test]
@@ -95,12 +103,20 @@ mod tests {
             selection_can_change_qty: 0,
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert_eq!(serde_json::from_str::<ProductBundleSelection>(&json).unwrap(), s);
+        assert_eq!(
+            serde_json::from_str::<ProductBundleSelection>(&json).unwrap(),
+            s
+        );
     }
 
     #[test]
     fn valid_bundle_option_types_accept_all_four_and_reject_unknown() {
-        for t in [BUNDLE_OPTION_SELECT, BUNDLE_OPTION_RADIO, BUNDLE_OPTION_CHECKBOX, BUNDLE_OPTION_MULTI] {
+        for t in [
+            BUNDLE_OPTION_SELECT,
+            BUNDLE_OPTION_RADIO,
+            BUNDLE_OPTION_CHECKBOX,
+            BUNDLE_OPTION_MULTI,
+        ] {
             assert!(is_valid_bundle_option_type(t));
         }
         assert!(!is_valid_bundle_option_type("not_a_type"));

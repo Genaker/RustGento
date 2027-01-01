@@ -1,0 +1,8 @@
+{% extends "layout.html" %}
+{% block title %}Search: {{ text }} | {{ shop_name }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex, follow">{% endblock %}
+{% block content %}{% import "parts/show.html" as show %}
+<h1>Search: {{ text }}</h1>
+{% include "parts/listing.html" %}
+{% if meant %}<section><h2>Close in meaning</h2>{{ show.cards(meant) }}</section>{% endif %}
+{% endblock %}

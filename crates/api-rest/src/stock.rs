@@ -44,12 +44,20 @@ pub struct StockImportResult {
 /// Resolves SKUs to entity IDs and upserts stock items, matching Go's
 /// `ImportStockJSON` -- the JSON-body twin of the CSV import path's stock
 /// collector, always CE-style (`entity_id`, not EE `row_id`).
-pub async fn import_stock_json(pool: impl Into<Db>, items: Vec<StockItemInput>, batch_size: usize) -> Result<StockImportResult, sqlx::Error> {
+pub async fn import_stock_json(
+    pool: impl Into<Db>,
+    items: Vec<StockItemInput>,
+    batch_size: usize,
+) -> Result<StockImportResult, sqlx::Error> {
     let pool = pool.into();
     let batch_size = if batch_size == 0 { 500 } else { batch_size };
     let mut result = StockImportResult::default();
 
-    let skus: Vec<String> = items.iter().filter(|i| !i.sku.is_empty()).map(|i| i.sku.clone()).collect();
+    let skus: Vec<String> = items
+        .iter()
+        .filter(|i| !i.sku.is_empty())
+        .map(|i| i.sku.clone())
+        .collect();
     let sku_to_id = import::lookup_existing_skus(&pool, &skus, batch_size).await?;
 
     let mut rows = Vec::with_capacity(items.len());
@@ -61,7 +69,9 @@ pub async fn import_stock_json(pool: impl Into<Db>, items: Vec<StockItemInput>, 
         }
         let Some(&product_id) = sku_to_id.get(&item.sku) else {
             result.skipped += 1;
-            result.warnings.push(format!("sku={}: product not found", item.sku));
+            result
+                .warnings
+                .push(format!("sku={}: product not found", item.sku));
             continue;
         };
         rows.push(StockItem {
@@ -90,7 +100,10 @@ pub async fn import_stock_json(pool: impl Into<Db>, items: Vec<StockItemInput>, 
 async fn import(State(state): State<AppState>, Json(body): Json<ImportBody>) -> Response {
     let start = Instant::now();
     if body.items.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "items array is required and must not be empty");
+        return error(
+            StatusCode::BAD_REQUEST,
+            "items array is required and must not be empty",
+        );
     }
 
     match import_stock_json(&state.pool, body.items, body.batch_size).await {
@@ -122,8 +135,18 @@ mod tests {
 
     #[tokio::test]
     async fn empty_sku_is_skipped_with_a_warning() {
-        let Some(pool) = live_pool().await else { return };
-        let items = vec![StockItemInput { sku: "".into(), qty: None, is_in_stock: None, manage_stock: None, min_qty: None, min_sale_qty: None, max_sale_qty: None }];
+        let Some(pool) = live_pool().await else {
+            return;
+        };
+        let items = vec![StockItemInput {
+            sku: "".into(),
+            qty: None,
+            is_in_stock: None,
+            manage_stock: None,
+            min_qty: None,
+            min_sale_qty: None,
+            max_sale_qty: None,
+        }];
         let result = import_stock_json(&pool, items, 500).await.unwrap();
         assert_eq!(result.imported, 0);
         assert_eq!(result.skipped, 1);
@@ -132,7 +155,9 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_sku_is_skipped_with_a_warning() {
-        let Some(pool) = live_pool().await else { return };
+        let Some(pool) = live_pool().await else {
+            return;
+        };
         let items = vec![StockItemInput {
             sku: "DEFINITELY-NOT-A-REAL-SKU".into(),
             qty: None,
@@ -150,7 +175,9 @@ mod tests {
 
     #[tokio::test]
     async fn known_sku_is_imported() {
-        let Some(pool) = live_pool().await else { return };
+        let Some(pool) = live_pool().await else {
+            return;
+        };
         let items = vec![StockItemInput {
             sku: "SAMPLE-SKU-0000".into(),
             qty: Some(77.0),
@@ -166,8 +193,11 @@ mod tests {
     }
 
     async fn live_pool() -> Option<Db> {
-        let url = std::env::var("GOGENTO_TEST_DATABASE_URL").unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
-        Db::connect(&url, std::time::Duration::from_secs(3)).await.ok()
+        let url = std::env::var("GOGENTO_TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "mysql://magento:magento@127.0.0.1:3309/magento".to_string());
+        Db::connect(&url, std::time::Duration::from_secs(3))
+            .await
+            .ok()
     }
 
     mod http {
@@ -185,10 +215,19 @@ mod tests {
 
         #[tokio::test]
         async fn empty_items_array_is_rejected_with_400() {
-            let Some(state) = test_state().await else { return };
+            let Some(state) = test_state().await else {
+                return;
+            };
             let app = router().with_state(state);
             let response = app
-                .oneshot(Request::builder().method("POST").uri("/import").header("content-type", "application/json").body(Body::from(r#"{"items":[]}"#)).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/import")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"items":[]}"#))
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -196,11 +235,20 @@ mod tests {
 
         #[tokio::test]
         async fn valid_import_returns_200_with_duration_header() {
-            let Some(state) = test_state().await else { return };
+            let Some(state) = test_state().await else {
+                return;
+            };
             let app = router().with_state(state);
             let body = r#"{"items":[{"sku":"SAMPLE-SKU-0000","qty":88}]}"#;
             let response = app
-                .oneshot(Request::builder().method("POST").uri("/import").header("content-type", "application/json").body(Body::from(body)).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/import")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);

@@ -12,7 +12,10 @@ fn get_f64(flat: &Value, key: &str) -> Option<f64> {
 }
 
 fn get_id_string(flat: &Value, key: &str) -> String {
-    flat.get(key).and_then(|v| v.as_u64()).map(|v| v.to_string()).unwrap_or_default()
+    flat.get(key)
+        .and_then(|v| v.as_u64())
+        .map(|v| v.to_string())
+        .unwrap_or_default()
 }
 
 #[derive(SimpleObject, Clone, Debug, PartialEq)]
@@ -53,19 +56,36 @@ impl Product {
         let guest_price = flat
             .get("index_prices")
             .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|p| p.get("customer_group_id").and_then(|v| v.as_u64()) == Some(0)));
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p.get("customer_group_id").and_then(|v| v.as_u64()) == Some(0))
+            });
 
-        let price = guest_price.and_then(|p| p.get("price").and_then(|v| v.as_f64())).or_else(|| get_f64(flat, "price"));
-        let final_price = guest_price.and_then(|p| p.get("final_price").and_then(|v| v.as_f64())).or_else(|| get_f64(flat, "final_price"));
+        let price = guest_price
+            .and_then(|p| p.get("price").and_then(|v| v.as_f64()))
+            .or_else(|| get_f64(flat, "price"));
+        let final_price = guest_price
+            .and_then(|p| p.get("final_price").and_then(|v| v.as_f64()))
+            .or_else(|| get_f64(flat, "final_price"));
 
         let stock_item = flat.get("stock_item");
-        let is_in_stock = stock_item.and_then(|s| s.get("is_in_stock")).and_then(|v| v.as_u64()).map(|v| v == 1);
-        let qty = stock_item.and_then(|s| s.get("qty")).and_then(|v| v.as_f64());
+        let is_in_stock = stock_item
+            .and_then(|s| s.get("is_in_stock"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v == 1);
+        let qty = stock_item
+            .and_then(|s| s.get("qty"))
+            .and_then(|v| v.as_f64());
 
         let category_ids = flat
             .get("category_ids")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_u64()).map(|id| id.to_string()).collect());
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|id| id.to_string())
+                    .collect()
+            });
 
         Product {
             entity_id: get_id_string(flat, "entity_id"),
@@ -127,8 +147,16 @@ impl Category {
     /// a single level, not a tree.
     pub fn from_flat(flat: &Value) -> Self {
         let attrs = flat.get("attributes");
-        let name = attrs.and_then(|a| a.get("name")).and_then(|a| a.get("value")).and_then(|v| v.as_str()).map(str::to_string);
-        let url_key = attrs.and_then(|a| a.get("url_key")).and_then(|a| a.get("value")).and_then(|v| v.as_str()).map(str::to_string);
+        let name = attrs
+            .and_then(|a| a.get("name"))
+            .and_then(|a| a.get("value"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let url_key = attrs
+            .and_then(|a| a.get("url_key"))
+            .and_then(|a| a.get("value"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
 
         Category {
             entity_id: get_id_string(flat, "entity_id"),
@@ -198,7 +226,13 @@ pub struct CategoryTree {
 impl CategoryTree {
     pub fn from_flat(flat: &Value) -> Self {
         let attrs = flat.get("attributes");
-        let get_attr = |k: &str| attrs.and_then(|a| a.get(k)).and_then(|a| a.get("value")).and_then(|v| v.as_str()).map(str::to_string);
+        let get_attr = |k: &str| {
+            attrs
+                .and_then(|a| a.get(k))
+                .and_then(|a| a.get("value"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
         let entity_id = flat.get("entity_id").and_then(|v| v.as_u64()).unwrap_or(0);
         CategoryTree {
             uid: uid::encode(entity_id),
@@ -282,10 +316,18 @@ impl MagentoProduct {
             name: product.name,
             price_range: PriceRange {
                 maximum_price: ProductPrice {
-                    final_price: Money { currency: DEFAULT_CURRENCY.to_string(), value: final_price },
-                    regular_price: Money { currency: DEFAULT_CURRENCY.to_string(), value: regular },
+                    final_price: Money {
+                        currency: DEFAULT_CURRENCY.to_string(),
+                        value: final_price,
+                    },
+                    regular_price: Money {
+                        currency: DEFAULT_CURRENCY.to_string(),
+                        value: regular,
+                    },
                     discount: if final_price < regular {
-                        Some(ProductDiscount { amount_off: Some(regular - final_price) })
+                        Some(ProductDiscount {
+                            amount_off: Some(regular - final_price),
+                        })
                     } else {
                         None
                     },
@@ -293,7 +335,11 @@ impl MagentoProduct {
             },
             sku: product.sku,
             small_image: product.image.map(|url| ProductImage { url }),
-            stock_status: if product.is_in_stock.unwrap_or(false) { "IN_STOCK".to_string() } else { "OUT_OF_STOCK".to_string() },
+            stock_status: if product.is_in_stock.unwrap_or(false) {
+                "IN_STOCK".to_string()
+            } else {
+                "OUT_OF_STOCK".to_string()
+            },
             rating_summary: 0.0,
             url_key: product.url_key,
         }
@@ -345,7 +391,11 @@ mod tests {
             "index_prices": [{ "customer_group_id": 1, "price": 999.0, "final_price": 999.0 }],
         });
         let p = Product::from_flat(&flat);
-        assert_eq!(p.price, Some(42.0), "group-1 pricing must not leak into the guest view");
+        assert_eq!(
+            p.price,
+            Some(42.0),
+            "group-1 pricing must not leak into the guest view"
+        );
     }
 
     #[test]
@@ -358,7 +408,10 @@ mod tests {
         let p = Product::from_flat(&flat);
         assert_eq!(p.is_in_stock, Some(true));
         assert_eq!(p.qty, Some(10.0));
-        assert_eq!(p.category_ids, Some(vec!["1".into(), "2".into(), "3".into()]));
+        assert_eq!(
+            p.category_ids,
+            Some(vec!["1".into(), "2".into(), "3".into()])
+        );
     }
 
     #[test]
@@ -383,7 +436,10 @@ mod tests {
         });
         let mp = MagentoProduct::from_flat(&flat);
         assert!(mp.price_range.maximum_price.discount.is_some());
-        assert_eq!(mp.price_range.maximum_price.discount.unwrap().amount_off, Some(20.0));
+        assert_eq!(
+            mp.price_range.maximum_price.discount.unwrap().amount_off,
+            Some(20.0)
+        );
     }
 
     #[test]
@@ -399,13 +455,22 @@ mod tests {
     #[test]
     fn magento_product_stock_status_reflects_stock_item() {
         let in_stock = json!({ "entity_id": 1, "sku": "S", "type_id": "simple", "stock_item": { "is_in_stock": 1 } });
-        assert_eq!(MagentoProduct::from_flat(&in_stock).stock_status, "IN_STOCK");
+        assert_eq!(
+            MagentoProduct::from_flat(&in_stock).stock_status,
+            "IN_STOCK"
+        );
 
         let out_of_stock = json!({ "entity_id": 1, "sku": "S", "type_id": "simple", "stock_item": { "is_in_stock": 0 } });
-        assert_eq!(MagentoProduct::from_flat(&out_of_stock).stock_status, "OUT_OF_STOCK");
+        assert_eq!(
+            MagentoProduct::from_flat(&out_of_stock).stock_status,
+            "OUT_OF_STOCK"
+        );
 
         let no_stock_row = json!({ "entity_id": 1, "sku": "S", "type_id": "simple" });
-        assert_eq!(MagentoProduct::from_flat(&no_stock_row).stock_status, "OUT_OF_STOCK");
+        assert_eq!(
+            MagentoProduct::from_flat(&no_stock_row).stock_status,
+            "OUT_OF_STOCK"
+        );
     }
 
     #[test]

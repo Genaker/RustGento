@@ -78,7 +78,10 @@ impl WebState {
         }
 
         let tree = repository::build_tree(&self.pool, &self.category_meta, 0).await?;
-        let html = NavHtml { full_tree: render_category_tree(&tree), top_nav: render_top_nav(&tree) };
+        let html = NavHtml {
+            full_tree: render_category_tree(&tree),
+            top_nav: render_top_nav(&tree),
+        };
         *self.nav_html.write().unwrap() = Some((Instant::now(), html.clone()));
         Ok(html)
     }
@@ -135,7 +138,10 @@ fn render_top_nav(nodes: &[CategoryTreeNode]) -> String {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[cfg(test)]
@@ -143,7 +149,14 @@ mod tests {
     use super::*;
 
     fn node(id: u64, name: &str, children: Vec<CategoryTreeNode>) -> CategoryTreeNode {
-        CategoryTreeNode { entity_id: id, parent_id: 0, name: Some(name.to_string()), path: String::new(), level: 0, children }
+        CategoryTreeNode {
+            entity_id: id,
+            parent_id: 0,
+            name: Some(name.to_string()),
+            path: String::new(),
+            level: 0,
+            children,
+        }
     }
 
     #[test]
@@ -158,11 +171,17 @@ mod tests {
 
     #[test]
     fn top_nav_renders_a_dropdown_only_for_categories_with_children() {
-        let tree = vec![node(2, "Shoes", vec![node(5, "Running", vec![])]), node(3, "Hats", vec![])];
+        let tree = vec![
+            node(2, "Shoes", vec![node(5, "Running", vec![])]),
+            node(3, "Hats", vec![]),
+        ];
         let html = render_top_nav(&tree);
         assert!(html.contains(r#"href="/category/2""#));
         assert!(html.contains("group-hover:block"));
-        assert!(html.contains(r#"href="/category/5""#), "Shoes' dropdown must list its child");
+        assert!(
+            html.contains(r#"href="/category/5""#),
+            "Shoes' dropdown must list its child"
+        );
         // Hats has no children, so it shouldn't get a dropdown <ul> of its own.
         let hats_onward = &html[html.find("Hats").unwrap()..];
         assert!(!hats_onward.starts_with("Hats</a><ul"));
@@ -179,7 +198,14 @@ mod tests {
 
     #[test]
     fn falls_back_to_path_when_name_is_missing() {
-        let tree = vec![CategoryTreeNode { entity_id: 9, parent_id: 0, name: None, path: "1/9".to_string(), level: 1, children: vec![] }];
+        let tree = vec![CategoryTreeNode {
+            entity_id: 9,
+            parent_id: 0,
+            name: None,
+            path: "1/9".to_string(),
+            level: 1,
+            children: vec![],
+        }];
         let html = render_category_tree(&tree);
         assert!(html.contains("1/9"));
     }
