@@ -1,6 +1,6 @@
-//! With a real Magento that keeps its cache in Redis: Magento saves something of a product, clears the
-//! product's tag in its own cache, and the application reads that product again. Nobody tells the
-//! application, and it asks nobody. Skipped without
+//! With a real Magento that keeps its cache in Redis: a whole answer is kept there under the tags of its
+//! products. Magento saves something of a product and clears the product's tag: the answer is gone.
+//! Nobody tells the application, and it asks nobody. Skipped without
 //!
 //!     COMPARE_MYSQL_URL=mysql://user:pass@host:3306/magento   the database of that Magento
 //!     MAGENTO_GRAPHQL_URL=http://host/graphql
@@ -62,10 +62,17 @@ async fn magento_itself_says_what_it_has_changed() {
         .await
         .unwrap();
 
-    product(&shop).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let before = product(&shop).await;
-    assert_eq!(before.1, 1, "the product is in the cache of Magento");
+    let (_, tags) = magento::Tags::of(product(&shop)).await;
+    assert!(tags.iter().any(|tag| tag.starts_with("CAT_P_")), "{tags:?}");
+    shop.keep_page("the page of the bag", "the answer".into(), tags)
+        .await;
+    let other = vec!["CAT_P_999999".to_string()];
+    shop.keep_page("another page", "another answer".into(), other)
+        .await;
+    assert_eq!(
+        shop.page("the page of the bag").await.as_deref(),
+        Some("the answer")
+    );
 
     // a visitor writes a review: Magento saves it and clears the tag of the product
     let ratings = ask(
@@ -92,13 +99,13 @@ async fn magento_itself_says_what_it_has_changed() {
     );
     ask(&magento, &review).await;
 
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let after = product(&shop).await;
-    assert!(
-        after.1 > 1,
-        "Magento has cleared the product: it is read again, {} queries",
-        after.1
+    assert_eq!(
+        shop.page("the page of the bag").await,
+        None,
+        "Magento took the answer away"
     );
-    product(&shop).await;
-    assert_eq!(product(&shop).await.1, 1, "and it is in the cache again");
+    assert_eq!(
+        shop.page("another page").await.as_deref(),
+        Some("another answer")
+    );
 }

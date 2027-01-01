@@ -208,7 +208,7 @@ jobs:
           MAGENTO_CRYPT_KEY="$key" cargo test --locked -p storefront --test shop -- --nocapture 2>&1 | tee shop.log
           ! grep "skipped:" shop.log
           grep "test result: ok. 3 passed" shop.log
-      - name: Magento itself says what it has changed - a saved review makes the product be read again
+      - name: Magento itself takes away the answers of what it has changed - a saved review, and the page of the product is gone
         env:
           MAGENTO_CACHE_REDIS: redis://127.0.0.1:6379/0
           MAGENTO_CACHE_PREFIX: live_

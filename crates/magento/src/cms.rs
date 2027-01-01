@@ -10,13 +10,21 @@ impl Cms<'_> {
     pub async fn page(&self, identifier: &str, store: &Store) -> Result<Option<Row>> {
         let key = format!("cms page {} {identifier}", store.store_id);
         let load = self.one_page("p.identifier = :key", identifier.into(), store);
-        Ok((*self.0.by_key(&key, load).await?).clone())
+        let page = (*self.0.by_key(&key, load).await?).clone();
+        if let Some(page) = &page {
+            crate::Tags::add(format!("CMS_P_{}", page.int("page_id")));
+        }
+        Ok(page)
     }
 
     pub async fn page_by_id(&self, id: i64, store: &Store) -> Result<Option<Row>> {
         let key = format!("cms page id {} {id}", store.store_id);
         let load = self.one_page("p.page_id = :key", id.into(), store);
-        Ok((*self.0.by_key(&key, load).await?).clone())
+        let page = (*self.0.by_key(&key, load).await?).clone();
+        if let Some(page) = &page {
+            crate::Tags::add(format!("CMS_P_{}", page.int("page_id")));
+        }
+        Ok(page)
     }
 
     async fn one_page(&self, by: &str, key: Arg, store: &Store) -> Result<Option<Row>> {

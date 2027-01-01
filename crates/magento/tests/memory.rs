@@ -229,11 +229,11 @@ async fn tidy(redis: &mut redis::aio::MultiplexedConnection) {
     }
 }
 
-/// What belongs to products and categories is kept in the Redis cache of Magento. Magento saves a product
-/// and clears its tag there: that product, and only that one, is read from the database again. Nobody asks
-/// whether something has changed. Needs `COMPARE_REDIS_URL`.
+/// A whole answer is kept in the Redis cache of Magento under the tags of what it is made of. Magento saves
+/// one of those products and clears its tag there: the answer is gone, the answers of other products stay.
+/// Nobody asks whether something has changed. Needs `COMPARE_REDIS_URL`.
 #[tokio::test]
-async fn magento_says_what_it_has_changed() {
+async fn magento_takes_away_the_answers_of_what_it_has_changed() {
     let (Some(databases), Ok(url)) = (databases().await, std::env::var("COMPARE_REDIS_URL")) else {
         eprintln!("skipped: COMPARE_REDIS_URL is not set");
         return;
@@ -245,39 +245,44 @@ async fn magento_says_what_it_has_changed() {
             let name = format!("{} {format}", db.driver().name());
             tidy(&mut redis).await;
             let mut kept = shop(db.clone(), 3600);
+            assert_eq!(
+                kept.page("a page").await,
+                None,
+                "{name}: no cache, no answer"
+            );
             kept.use_cache_of_magento(&url, "rgt_", format)
                 .await
                 .unwrap();
-            let first = products(&kept).await.0;
-            let again = products(&kept).await;
-            assert_eq!(again.1, 1, "{name}: all of it is in the cache of Magento");
-            let id = first[2]["id"].as_i64().unwrap();
-            let whole = kept.remembered();
+            assert!(
+                kept.memory().is_zero(),
+                "{name}: a new answer is made from the database"
+            );
 
-            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let ((products, _), tags) = magento::Tags::of(products(&kept)).await;
+            let id = products[2]["id"].as_i64().unwrap();
+            assert!(tags.contains(&format!("CAT_P_{id}")), "{name}: {tags:?}");
+            assert!(
+                tags.iter().any(|tag| tag.starts_with("CAT_C_")),
+                "{name}: {tags:?}"
+            );
+            kept.keep_page("a page", "the answer".into(), tags).await;
+            let other = vec!["CAT_P_999999".to_string()];
+            kept.keep_page("another page", "another answer".into(), other)
+                .await;
             assert_eq!(
-                products(&kept).await.1,
-                1,
-                "{name}: Magento has cleared nothing"
+                kept.page("a page").await.as_deref(),
+                Some("the answer"),
+                "{name}"
             );
 
             magento_clears(&mut redis, format, &format!("CAT_P_{id}")).await;
-            tokio::time::sleep(Duration::from_millis(1100)).await;
-            let after = products(&kept).await;
-            assert!(after.1 > 1, "{name}: the product is read again");
-            assert_eq!(after.0, first, "{name}");
             assert_eq!(
-                kept.remembered(),
-                whole,
-                "{name}: the other products stayed"
+                kept.page("a page").await,
+                None,
+                "{name}: Magento took it away"
             );
-            // what was read while Magento's word arrived is read once more
-            products(&kept).await;
-            assert_eq!(
-                products(&kept).await.1,
-                1,
-                "{name}: and it is in the cache again"
-            );
+            let stayed = kept.page("another page").await;
+            assert_eq!(stayed.as_deref(), Some("another answer"), "{name}");
         }
     }
     tidy(&mut redis).await;

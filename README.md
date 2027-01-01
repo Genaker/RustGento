@@ -206,33 +206,45 @@ of queries):
 No query was slow: each took 0.3 to 0.8 ms, but a product page sent 35 of them one after another. Rust itself was
 never the slow part.
 
-**Magento itself takes away what it has changed.** Nobody asks Magento or its database "anything new?". Where
-Magento keeps its cache in Redis (`MAGENTO_CACHE_REDIS`), RustGento keeps there what belongs to products and
-categories: every entry is written the way Magento writes its own and under the tag Magento clears when it saves that
-product or category (`CAT_P_12`, `CAT_C_5`). Magento then deletes the entry together with its own, and RustGento reads
-that one product from the database again; the others stay. Magento needs no module and no Varnish for it, only the
-same Redis, the same database of it and the `id_prefix` of `app/etc/env.php`. It is the way Laragento and NodeJento
-keep their caches too. Several RustGento servers share the entries, and a restart loses nothing.
+### The whole answer in the Redis cache of Magento
+
+With `MAGENTO_CACHE_REDIS` a whole answer is kept in the Redis cache of Magento: a page of the shop or an answer of
+GraphQL is made once and then given from there. It is the full page cache of Laragento and NodeJento, for the pages
+and for GraphQL alike.
+
+**Magento itself takes away what it has changed.** Nobody asks Magento or its database "anything new?". Every answer
+is written the way Magento writes its own entries, under the tags of all that it is made of: the products
+(`CAT_P_12`), the categories (`CAT_C_5`, `CAT_C_P_5`) and the CMS pages (`CMS_P_2`) that were read to make it. When
+Magento saves one of them it clears that tag and deletes the answer together with its own entries; the next visitor
+gets a new one, made from the database. Magento needs no module and no Varnish for it, only the same Redis, the same
+database of it and the `id_prefix` of `app/etc/env.php`.
 
 Redis itself knows nothing of tags. Magento keeps them there as lists: for every tag, the ids of the entries that
-have it; to clear a tag it reads the list and deletes what is in it. RustGento adds the id of its own entry to those
+have it; to clear a tag it reads the list and deletes what is in it. RustGento adds the id of its answer to those
 lists of Magento, and that is all: Magento does the rest. One class knows how Magento's cache looks in Redis, in
-both of its formats: `MagentoRedisCache` (`crates/magento/src/magento_redis_cache.rs`). The settings, the stores,
-the attributes and the answers of the search engine stay in the memory of the application for
-`MAGENTO_MEMORY_SECONDS`.
+both of its formats: `MagentoRedisCache` (`crates/magento/src/magento_redis_cache.rs`). The tags of a request are
+gathered by `Tags`, and `src/page_cache.rs` keeps and gives the answers.
 
-Without `MAGENTO_CACHE_REDIS` everything is kept in the memory of the application, which is the faster of the two
-because a page does not go to Redis for its data, but then a change in Magento is seen only when the time of the
-memory has run out. Pages a second with 8 visitors at once, MySQL, the whole demo catalog kept (`Server-Timing` of
-a product page with Redis: 31 reads from the cache, 7.7 ms, and 2.7 ms of Rust):
+**Only what is the same for every visitor is kept.** A guest's pages are, with the number in the cart as a part of
+the key; GraphQL without a token is, by its question, store and currency. Never kept: a customer who is logged in
+(the prices of the group), the cart, the checkout, the account, a mutation, an answer with an error, with a new
+cookie or with a message for this visitor. The header `x-rustgento-cache` says `HIT` or `MISS`.
 
-| Page | In the memory of Rust | In Magento's Redis |
-|---|---|---|
-| Home | 3,800 (1 ms) | 1,460 (3 ms) |
-| Category | 1,230 (3 ms) | 660 (7 ms) |
-| Category with a filter | 1,700 (3 ms) | 910 (5 ms) |
-| Configurable product | 1,660 (2 ms) | 590 (11 ms) |
-| Search | 1,400 (3 ms) | 880 (6 ms) | An id is looked
+Pages a second with 8 visitors at once, MySQL (a kept answer takes 0.4 ms, of which 0.3 ms is Redis):
+
+| Page | Made from the database | Catalog in the memory of Rust | Whole answer from Magento's Redis |
+|---|---|---|---|
+| Home | 290 (19 ms) | 3,800 (1 ms) | 7,260 |
+| Category | 120 (35 ms) | 1,230 (3 ms) | 7,420 |
+| Category with a filter | 210 (22 ms) | 1,700 (3 ms) | 6,740 |
+| Configurable product | 250 (30 ms) | 1,660 (2 ms) | 7,140 |
+| Search | 90 (25 ms) | 1,400 (3 ms) | 6,830 |
+| CMS page | 2,960 (2 ms) | 7,010 | 7,980 |
+
+**The catalog in the memory of the application is a switch of its own**, `MAGENTO_CATALOG_MEMORY`. Without the
+cache of whole answers it is on. With that cache it is off unless it is switched on: an answer that Magento has
+taken away has to be made from the database, not from what the application still remembers of the product. Only
+the settings, the stores and the attributes stay in the memory then. An id is looked
 at in Redis once a second at most, in one call for all the ids of a list.
 
 For a shop without a Redis cache there is also `MAGENTO_MEMORY_CHECK_SECONDS`: one query to the database that
@@ -241,8 +253,9 @@ often, and the memory starts again when Magento has saved something. It is off b
 | Variable | Default | |
 |---|---|---|
 | `MAGENTO_MEMORY_SECONDS` | `60` | How long data stays in the memory; `0` switches the memory off, every request reads the database |
-| `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it the data of products and categories is kept there under Magento's tags, and Magento itself takes away what it has changed |
+| `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it whole answers (pages, GraphQL) are kept there under Magento's tags, and Magento itself takes away the answers of what it has changed |
 | `MAGENTO_CACHE_SECONDS` | `3600` | How long an entry stays there when Magento does not take it away earlier |
+| `MAGENTO_CATALOG_MEMORY` | on without `MAGENTO_CACHE_REDIS`, off with it | `1`/`0`: whether the data of products and categories is kept in the memory of the application |
 | `MAGENTO_CACHE_PREFIX` | empty | `id_prefix` of the cache in Magento's `app/etc/env.php` |
 | `MAGENTO_CACHE_FORMAT` | `symfony` | `symfony` for new versions of Magento, `zend` for 2.4.8 and older |
 | `MAGENTO_MEMORY_CHECK_SECONDS` | `0` | For a shop without a Redis cache: how often the database is asked whether Magento has changed; `0`: not at all |

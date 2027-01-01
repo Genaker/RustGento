@@ -1,6 +1,8 @@
 //! REST/GraphQL server binary: connect to the database, build the router (REST
 //! under `/api`, GraphQL at `/graphql`, both timing-instrumented), and serve.
 
+mod page_cache;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -47,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let mut shop = magento::Magento::new(rest_state.pool.clone(), magento::Options::from_env());
     cache_of_magento(&mut shop).await;
     let shop = Arc::new(shop);
+    let cached = shop.clone();
     memory(shop.clone());
     let graphql_router = magento_graphql::router(
         shop.clone(),
@@ -71,6 +74,10 @@ async fn main() -> anyhow::Result<()> {
     // crates with their own state types.
     let shop_router = graphql_router
         .merge(web_router)
+        .layer(axum::middleware::from_fn_with_state(
+            cached,
+            page_cache::page_cache,
+        ))
         .layer(axum::middleware::from_fn(timing));
     let app = api_rest::build_router(rest_state)
         .merge(realtime_router)
@@ -122,8 +129,8 @@ async fn timing(
 }
 
 /// `MAGENTO_CACHE_REDIS=redis://host:6379/0`: the Redis cache of Magento. With
-/// it what belongs to products and categories is kept there, under Magento's
-/// tags, and Magento itself takes away what it has changed. `MAGENTO_CACHE_PREFIX`: `id_prefix` of Magento's
+/// it whole answers are kept there, see `page_cache`, under Magento's tags,
+/// and Magento itself takes away the answers of what it has changed. `MAGENTO_CACHE_PREFIX`: `id_prefix` of Magento's
 /// app/etc/env.php; `MAGENTO_CACHE_FORMAT`: `symfony` (default) or `zend`.
 async fn cache_of_magento(shop: &mut magento::Magento) {
     let setting = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
@@ -133,7 +140,7 @@ async fn cache_of_magento(shop: &mut magento::Magento) {
     let prefix = setting("MAGENTO_CACHE_PREFIX").unwrap_or_default();
     let format = setting("MAGENTO_CACHE_FORMAT").unwrap_or_else(|| "symfony".to_string());
     match shop.use_cache_of_magento(&url, &prefix, &format).await {
-        Ok(()) => tracing::info!("products and categories are kept in the Redis cache of Magento"),
+        Ok(()) => tracing::info!("whole answers are kept in the Redis cache of Magento"),
         Err(problem) => tracing::warn!("the Redis cache of Magento is not used: {problem}"),
     }
 }
