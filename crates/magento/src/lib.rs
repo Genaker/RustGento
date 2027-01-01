@@ -19,6 +19,7 @@ mod categories;
 mod cms;
 mod customers;
 mod images;
+mod magento_redis_cache;
 mod marks;
 mod prices;
 mod products;
@@ -213,7 +214,7 @@ impl Magento {
     }
 
     /// Lets Magento say what it has changed: the memory follows the tags Magento clears in its Redis cache,
-    /// see [`marks`]. `url`: the Redis and the database of it that Magento's cache uses; `prefix`: `id_prefix`
+    /// through a `MagentoRedisCache`. `url`: the Redis and the database of it that Magento's cache uses; `prefix`: `id_prefix`
     /// of app/etc/env.php; `format`: `symfony` (new versions of Magento) or `zend`.
     pub async fn follow_cache(
         &mut self,
@@ -221,7 +222,8 @@ impl Magento {
         prefix: &str,
         format: &str,
     ) -> std::result::Result<(), String> {
-        self.marks = Some(marks::Marks::connect(url, prefix, format).await?);
+        let cache = magento_redis_cache::MagentoRedisCache::connect(url, prefix, format).await?;
+        self.marks = Some(marks::Marks::new(cache));
         Ok(())
     }
 

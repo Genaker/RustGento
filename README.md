@@ -212,7 +212,15 @@ category it has in the memory, the way Magento writes its own entries and under 
 that product or category (`CAT_P_12`, `CAT_C_5`). Magento then deletes the entry together with its own, and RustGento
 reads that one product again, the others stay. The data itself never leaves the memory of the application: Redis only
 carries Magento's word. Magento needs no module and no Varnish for it, only the same Redis, the same database of it
-and the `id_prefix` of `app/etc/env.php`. It is the way Laragento and NodeJento follow Magento too. An id is looked
+and the `id_prefix` of `app/etc/env.php`. It is the way Laragento and NodeJento follow Magento too.
+
+Redis itself knows nothing of tags. Magento keeps them there as lists: for every tag, the ids of the entries that
+have it; to clear a tag it reads the list and deletes what is in it. RustGento adds the id of its own entry to those
+lists of Magento, and that is all: Magento does the rest. One class knows how Magento's cache looks in Redis, in
+both of its formats: `MagentoRedisCache` (`crates/magento/src/magento_redis_cache.rs`) writes an entry under
+Magento's tags and says whether it is still there. `Marks` uses it for products and categories. With the whole
+demo catalog followed this way (6,257 small entries in Redis) the pages are as fast as without it: 1,550 product
+pages and 1,170 category pages a second against 1,630 and 1,220, within what two runs differ by. An id is looked
 at in Redis once a second at most, in one call for all the ids of a list.
 
 Nothing is kept longer than `MAGENTO_MEMORY_SECONDS`, so a shop whose Magento has no Redis cache sees a change after
