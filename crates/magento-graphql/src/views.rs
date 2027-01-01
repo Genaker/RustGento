@@ -2,7 +2,7 @@
 //! something, or may be left to Magento, is made only when it is asked for.
 use crate::{Failure, Selected};
 use futures::future::BoxFuture;
-use magento::{json, money, uid, Fields, Magento, Map, Row, Store, Value};
+use magento::{json, money, uid, Cost, Fields, Magento, Map, Product, Row, Store, Value};
 use std::collections::HashMap;
 
 type Answer<T = Value> = Result<T, Failure>;
@@ -66,8 +66,8 @@ impl<'a> Views<'a> {
         json!({"amount_off": off, "percent_off": percent})
     }
 
-    fn price(&self, price: &Value) -> Value {
-        let (regular, last) = (price.real("regular"), price.real("final"));
+    fn price(&self, price: Cost) -> Value {
+        let (regular, last) = (price.regular, price.last);
         owned([
             ("regular_price", self.money(regular)),
             ("final_price", self.money(last)),
@@ -97,7 +97,7 @@ impl<'a> Views<'a> {
         Ok(view)
     }
 
-    pub async fn products(&self, products: &[Value], asked: &Selected) -> Answer {
+    pub async fn products(&self, products: &[Product], asked: &Selected) -> Answer {
         let mut views = Vec::with_capacity(products.len());
         for one in products {
             views.push(self.product(one, asked).await?);
@@ -105,80 +105,83 @@ impl<'a> Views<'a> {
         Ok(Value::Array(views))
     }
 
-    pub fn product<'b>(&'b self, one: &'b Value, asked: &'b Selected) -> BoxFuture<'b, Answer> {
+    /// Only what is asked for is made: a variant is often asked for its sku alone.
+    pub fn product<'b>(&'b self, one: &'b Product, asked: &'b Selected) -> BoxFuture<'b, Answer> {
         Box::pin(async move {
-            let kind = one.text("type");
-            let Some((_, name)) = TYPES.iter().find(|(known, _)| *known == kind) else {
-                return Err(Failure::left(format!("a product of the type {kind}")));
+            let Some((_, name)) = TYPES.iter().find(|(known, _)| *known == one.kind) else {
+                return Err(Failure::left(format!("a product of the type {}", one.kind)));
             };
             let mut view = no_route(name);
-            let id = one.int("id");
-            view.insert("uid".into(), uid(id).into());
+            let mut put = |field: &str, value: Value| {
+                if asked.has(field) {
+                    view.insert(field.into(), value);
+                }
+            };
+            put("uid", uid(one.id).into());
+            put("id", one.id.into());
+            put("sku", one.sku.as_str().into());
+            put("name", one.name.clone().into());
+            put("review_count", one.review_count.into());
+            put("rating_summary", one.rating.into());
+            put("staged", false.into());
+            put("url_suffix", self.product_suffix.as_str().into());
+            let status = if one.in_stock {
+                "IN_STOCK"
+            } else {
+                "OUT_OF_STOCK"
+            };
+            put("stock_status", status.into());
             for code in [
-                "id",
-                "sku",
-                "name",
                 "url_key",
-                "review_count",
                 "page_layout",
                 "meta_title",
                 "meta_description",
                 "meta_keyword",
             ] {
-                view.insert(code.into(), one[code].clone());
+                put(code, one.attributes.get(code).cloned().into());
             }
-            view.insert("url_suffix".into(), self.product_suffix.clone().into());
-            view.insert(
-                "stock_status".into(),
-                if one["in_stock"] == true {
-                    "IN_STOCK"
-                } else {
-                    "OUT_OF_STOCK"
-                }
-                .into(),
-            );
-            view.insert("rating_summary".into(), one["rating"].clone());
-            view.insert("staged".into(), false.into());
             if asked.has("small_image") {
-                let label = if one["small_image_label"].is_null() {
-                    &one["name"]
-                } else {
-                    &one["small_image_label"]
-                };
+                let label = one.attributes.get("small_image_label").map(String::as_str);
+                let label = label.or(one.name.as_deref());
                 view.insert(
                     "small_image".into(),
-                    self.image(one.opt_text("small_image"), label, asked.get("small_image"))
-                        .await?
-                        .into(),
+                    self.image(
+                        one.attribute("small_image"),
+                        &label.into(),
+                        asked.get("small_image"),
+                    )
+                    .await?
+                    .into(),
                 );
             }
-            let price = &one["price"];
-            view.insert(
-                "price_range".into(),
-                owned([
-                    ("minimum_price", self.price(&price["min"])),
-                    ("maximum_price", self.price(&price["max"])),
-                ]),
-            );
-            let tiers = one["tiers"].as_array().into_iter().flatten().map(|tier| {
-                let discount = self.discount(
-                    price.real("regular"),
-                    tier.real("price"),
-                    tier.opt_real("percent"),
+            let price = &one.price;
+            if asked.has("price_range") {
+                view.insert(
+                    "price_range".into(),
+                    owned([
+                        ("minimum_price", self.price(price.min)),
+                        ("maximum_price", self.price(price.max)),
+                    ]),
                 );
-                owned([
-                    ("quantity", tier["quantity"].clone()),
-                    ("final_price", self.money(tier.real("price"))),
-                    ("discount", discount),
-                ])
-            });
-            view.insert("price_tiers".into(), tiers.collect());
+            }
+            if asked.has("price_tiers") {
+                let tiers = one.tiers.iter().map(|tier| {
+                    let discount =
+                        self.discount(price.regular, tier.real("price"), tier.opt_real("percent"));
+                    owned([
+                        ("quantity", tier.value("quantity").clone()),
+                        ("final_price", self.money(tier.real("price"))),
+                        ("discount", discount),
+                    ])
+                });
+                view.insert("price_tiers".into(), tiers.collect());
+            }
             for code in ["short_description", "description"] {
                 if asked.has(code) {
                     view.insert(code.into(), text(one, code)?);
                 }
             }
-            if let (true, Some(gallery)) = (asked.has("media_gallery"), one["gallery"].as_array()) {
+            if let (true, Some(gallery)) = (asked.has("media_gallery"), &one.gallery) {
                 let mut pictures = Vec::with_capacity(gallery.len());
                 for picture in gallery {
                     pictures.push(
@@ -188,50 +191,50 @@ impl<'a> Views<'a> {
                 }
                 view.insert("media_gallery".into(), pictures.into());
             }
-            if let (true, Some(reviews)) = (asked.has("reviews"), one["reviews"].as_array()) {
+            if let (true, Some(reviews)) = (asked.has("reviews"), &one.reviews) {
                 let page = &asked.get("reviews").args;
                 view.insert(
                     "reviews".into(),
                     reviews_page(reviews, page.int("pageSize"), page.int("currentPage"))?,
                 );
             }
-            if let (true, Some(categories)) =
-                (asked.has("categories"), one["categories"].as_array())
-            {
+            if let (true, Some(categories)) = (asked.has("categories"), &one.categories) {
                 view.insert(
                     "categories".into(),
                     self.categories(categories, asked.get("categories")).await?,
                 );
             }
-            if let (true, Some(variants)) = (asked.has("variants"), one["variants"].as_array()) {
+            if let (true, Some(variants)) = (asked.has("variants"), &one.variants) {
                 let wanted = asked.get("variants").get("product");
                 let mut found = Vec::with_capacity(variants.len());
                 for variant in variants {
-                    let attributes = variant["choice"].as_array().into_iter().flatten().map(|choice| {
-                        let uid = uid(format!("configurable/{}/{}", choice.int("attribute_id"), choice.int("value")));
+                    let attributes = variant.choice.iter().map(|choice| {
+                        let uid = uid(format!(
+                            "configurable/{}/{}",
+                            choice.int("attribute_id"),
+                            choice.int("value")
+                        ));
                         json!({"uid": uid, "code": choice["code"], "value_index": choice["value"], "label": choice["label"]})
                     });
                     let attributes = Value::Array(attributes.collect());
                     found.push(owned([
                         ("attributes", attributes),
-                        ("product", self.product(&variant["product"], wanted).await?),
+                        ("product", self.product(&variant.product, wanted).await?),
                     ]));
                 }
                 view.insert("variants".into(), found.into());
             }
-            if let (true, Some(options)) =
-                (asked.has("configurable_options"), one["options"].as_array())
-            {
+            if let (true, Some(options)) = (asked.has("configurable_options"), &one.options) {
                 view.insert(
                     "configurable_options".into(),
                     options
                         .iter()
-                        .map(|option| configurable_option(id, option))
+                        .map(|option| configurable_option(one.id, option))
                         .collect::<Answer<Vec<_>>>()?
                         .into(),
                 );
             }
-            if let (true, Some(items)) = (asked.has("items"), one["items"].as_array()) {
+            if let (true, Some(items)) = (asked.has("items"), &one.items) {
                 let wanted = asked.get("items").get("product");
                 let mut found = Vec::with_capacity(items.len());
                 for item in items {
@@ -240,7 +243,7 @@ impl<'a> Views<'a> {
                 view.insert("items".into(), found.into());
             }
             for (field, part) in LINKS {
-                if let (true, Some(linked)) = (asked.has(field), one[part].as_array()) {
+                if let (true, Some(linked)) = (asked.has(field), one.linked(part)) {
                     view.insert(field.into(), self.products(linked, asked.get(field)).await?);
                 }
             }
@@ -248,17 +251,17 @@ impl<'a> Views<'a> {
         })
     }
 
-    async fn picture(&self, picture: &Value, one: &Value, asked: &Selected) -> Answer {
+    async fn picture(&self, picture: &Row, one: &Product, asked: &Selected) -> Answer {
         if picture.text("type") != "image" {
             return Err(Failure::left("product video"));
         }
         let file = picture.opt_text("file");
-        let mut view = self.image(file, &picture["label"], asked).await?;
-        view.insert("position".into(), picture["position"].clone());
-        view.insert("disabled".into(), picture["disabled"].clone());
+        let mut view = self.image(file, picture.value("label"), asked).await?;
+        view.insert("position".into(), picture.value("position").clone());
+        view.insert("disabled".into(), picture.value("disabled").clone());
         let roles = magento::ROLES
             .iter()
-            .filter(|role| file.is_some() && one.opt_text(role) == file);
+            .filter(|role| file.is_some() && one.attribute(role) == file);
         view.insert(
             "types".into(),
             roles.map(|role| Value::from(*role)).collect(),
@@ -422,12 +425,12 @@ fn no_route(type_name: &str) -> Map<String, Value> {
     view
 }
 
-fn text(one: &Value, code: &str) -> Answer {
-    let value = one.opt_text(code).unwrap_or("");
+fn text(one: &Product, code: &str) -> Answer {
+    let value = one.attribute(code).unwrap_or("");
     if value.contains("{{") {
         return Err(Failure::left(format!(
             "directives in the {code} of {}",
-            one.text("sku")
+            one.sku
         )));
     }
     Ok(json!({"html": value}))
@@ -455,12 +458,12 @@ fn swatch(value: &Value) -> Answer {
     Ok(json!({"__typename": type_name, "value": value["swatch"]}))
 }
 
-fn reviews_page(reviews: &[Value], size: i64, page: i64) -> Answer {
+fn reviews_page(reviews: &[Row], size: i64, page: i64) -> Answer {
     if size < 1 || page < 1 {
         return Err(Failure::left("page of reviews"));
     }
     let shown = reviews.iter().skip(((page - 1) * size) as usize).take(size as usize).map(|one| {
-        json!({"nickname": one["nickname"], "summary": one["title"], "text": one["text"], "created_at": one["created_at"], "average_rating": one["rating"]})
+        json!({"nickname": one.value("nickname"), "summary": one.value("title"), "text": one.value("text"), "created_at": one.value("created_at"), "average_rating": one.value("rating")})
     });
     Ok(
         json!({"page_info": page_info(page, size, reviews.len() as i64), "items": shown.collect::<Vec<_>>()}),
@@ -486,7 +489,10 @@ mod tests {
 
     #[test]
     fn a_page_of_reviews() {
-        let reviews: Vec<Value> = (1..=5).map(|n| json!({"nickname": n, "title": "t", "text": "x", "created_at": "2026", "rating": 80})).collect();
+        let review = |n: i64| json!({"nickname": n, "title": "t", "text": "x", "created_at": "2026", "rating": 80});
+        let reviews: Vec<Row> = (1..=5)
+            .map(|n| review(n).as_object().unwrap().clone())
+            .collect();
         let page = reviews_page(&reviews, 2, 3).unwrap();
         assert_eq!(
             page["page_info"],
@@ -512,18 +518,19 @@ mod tests {
 
     #[test]
     fn a_text_with_directives_is_left() {
+        let with = |description: &str| Product {
+            sku: "a".to_string(),
+            attributes: [("description".to_string(), description.to_string())].into(),
+            ..Product::default()
+        };
         assert_eq!(
-            text(&json!({"description": "<p>Bag</p>"}), "description").unwrap(),
+            text(&with("<p>Bag</p>"), "description").unwrap(),
             json!({"html": "<p>Bag</p>"})
         );
         assert_eq!(
-            text(&json!({}), "description").unwrap(),
+            text(&Product::default(), "description").unwrap(),
             json!({"html": ""})
         );
-        assert!(text(
-            &json!({"sku": "a", "description": "{{widget}}"}),
-            "description"
-        )
-        .is_err());
+        assert!(text(&with("{{widget}}"), "description").is_err());
     }
 }

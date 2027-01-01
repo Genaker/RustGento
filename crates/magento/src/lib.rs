@@ -37,7 +37,7 @@ pub use customers::Customers;
 pub use database::{server_timing, Kept, Meter, Part};
 pub use images::{Images, ROLES};
 pub use prices::{money, Prices};
-pub use products::{Parts, Products};
+pub use products::{Cost, Parts, Price, Product, Products, Variant};
 pub use reviews::Reviews;
 pub use stock::Stock;
 pub use stores::{Store, Stores};

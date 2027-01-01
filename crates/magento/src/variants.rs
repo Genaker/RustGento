@@ -1,3 +1,4 @@
+use crate::products::{Product, Variant};
 use crate::{args, Entity, Fields, Magento, Parts, Result, Row, Store};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -87,15 +88,15 @@ impl Variants<'_> {
     /// Puts `options` and `variants` into configurable products (of `Products::load`).
     pub async fn add(
         &self,
-        products: &mut [Value],
+        products: &mut [Product],
         offers: &HashMap<i64, Vec<Row>>,
         store: &Store,
         parts: &Parts,
     ) -> Result<()> {
         let parents: Vec<i64> = products
             .iter()
-            .filter(|one| one["type"] == "configurable")
-            .map(|one| one.int("id"))
+            .filter(|one| one.kind == "configurable")
+            .map(|one| one.id)
             .collect();
         let mut options = self.options(&parents, store).await?;
         let codes: BTreeSet<String> = options
@@ -129,20 +130,17 @@ impl Variants<'_> {
             .enumerate()
             .map(|(number, label)| (label.int("id"), number))
             .collect();
-        let inside = Box::pin(self.0.products().load_any(&ids, store, parts)).await?;
-        let mut inside: HashMap<i64, Value> =
-            inside.into_iter().map(|one| (one.int("id"), one)).collect();
+        let inside = Box::pin(self.0.products().read(&ids, store, parts, None)).await?;
+        let mut inside: HashMap<i64, Product> =
+            inside.into_iter().map(|one| (one.id, one)).collect();
         // a variant is moved into its product, not copied; one that belongs to several products is
         // copied for all but the last of them
         let mut left: HashMap<i64, usize> = HashMap::new();
         for id in &ids {
             *left.entry(*id).or_default() += 1;
         }
-        for product in products
-            .iter_mut()
-            .filter(|one| one["type"] == "configurable")
-        {
-            let id = product.int("id");
+        for product in products.iter_mut().filter(|one| one.kind == "configurable") {
+            let id = product.id;
             let mut own = options.remove(&id).unwrap_or_default();
             let mut variants = Vec::new();
             for offer in &offers[&id] {
@@ -172,16 +170,15 @@ impl Variants<'_> {
                         json!({"attribute_id": option["attribute_id"], "code": option["code"], "value": value, "label": label})
                     })
                     .collect();
-                // `json!` would copy the whole product once more
-                let mut variant = serde_json::Map::new();
-                variant.insert("product".to_string(), one);
-                variant.insert("choice".to_string(), Value::Array(choice));
-                variants.push(Value::Object(variant));
+                variants.push(Variant {
+                    product: one,
+                    choice,
+                });
             }
             for (number, option) in own.iter_mut().enumerate() {
                 let mut used: Vec<i64> = variants
                     .iter()
-                    .map(|variant| variant["choice"][number].int("value"))
+                    .map(|variant| variant.choice[number].int("value"))
                     .collect();
                 used.sort_by_key(|value| place.get(value).copied().unwrap_or(usize::MAX));
                 used.dedup();
@@ -192,8 +189,8 @@ impl Variants<'_> {
                     .collect();
                 option["values"] = Value::Array(values);
             }
-            product["variants"] = Value::Array(variants);
-            product["options"] = Value::Array(own);
+            product.variants = Some(variants);
+            product.options = Some(own);
         }
         Ok(())
     }

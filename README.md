@@ -56,7 +56,9 @@ pipeline, and REST/GraphQL/realtime APIs on top.
   param)
 - **`magento`** — a library with one struct per feature of Magento: stores, attributes, prices of a customer group,
   stock, pictures, categories, products of every type, variants, reviews, CMS, URL rewrites, search and customer
-  tokens. Everything is read in batches, on MySQL and Postgres alike
+  tokens. Everything is read in batches, on MySQL and Postgres alike. A product is a `Product` struct (`products().read(...)`): typed
+  fields for what every product has, the values of the attributes by their codes beside them; `load(...)` gives the
+  same as JSON objects, for templates
 - **`magento-graphql`** — Magento's own GraphQL schema on `/graphql`, answered by the library
 - **`storefront`** — the shop: catalog, search, cart, checkout and account, see [The storefront](#the-storefront)
 - **`api-realtime`** — a small HMAC-signed API for price/inventory lookups

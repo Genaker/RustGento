@@ -144,7 +144,7 @@ impl GraphQL {
             }
             let items = magento
                 .products()
-                .by_sku(&wanted.skus, store, &parts)
+                .read_by_sku(&wanted.skus, store, &parts)
                 .await?;
             let total = items.len() as i64;
             (items, total, Vec::new())
@@ -160,7 +160,7 @@ impl GraphQL {
             if asked.has("items") {
                 items = magento
                     .products()
-                    .load_seen(&found.ids, store, &parts, Some(&found.visibilities))
+                    .read(&found.ids, store, &parts, Some(&found.visibilities))
                     .await?;
                 if items.len() != found.ids.len() {
                     return Err(Failure::left("the search index is behind the database"));
@@ -265,10 +265,11 @@ impl GraphQL {
         let view = match kind {
             Some("product") => match magento
                 .products()
-                .get(found.id, store, &product_parts(asked))
+                .read_in_catalog(&[found.id], store, &product_parts(asked))
                 .await?
+                .first()
             {
-                Some(product) => Some(views.product(&product, asked).await?),
+                Some(product) => Some(views.product(product, asked).await?),
                 None => None,
             },
             Some("category") => match magento
