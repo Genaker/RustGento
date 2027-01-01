@@ -12,7 +12,8 @@
 //! This is the only place that knows how Magento's cache looks in Redis. It has two formats: that of
 //! Symfony in new versions of Magento, and that of Zend (`zc:k:`) in 2.4.8 and older.
 
-use redis::aio::ConnectionManager;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) struct MagentoRedisCache {
@@ -41,7 +42,12 @@ impl MagentoRedisCache {
     /// `format`: `symfony` or `zend`.
     pub async fn connect(url: &str, prefix: &str, format: &str) -> Result<Self, String> {
         let client = redis::Client::open(url).map_err(|problem| problem.to_string())?;
-        let redis = ConnectionManager::new(client).await;
+        // a Redis that hangs must not hold the pages: the answer is then made from the database
+        let soon = ConnectionManagerConfig::new()
+            .set_response_timeout(Duration::from_millis(300))
+            .set_connection_timeout(Duration::from_secs(1))
+            .set_number_of_retries(1);
+        let redis = ConnectionManager::new_with_config(client, soon).await;
         Ok(MagentoRedisCache {
             redis: redis.map_err(|problem| problem.to_string())?,
             prefix: prefix.to_string(),

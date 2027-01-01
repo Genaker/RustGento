@@ -39,7 +39,7 @@ impl Stock<'_> {
         };
         let found: std::collections::HashMap<i64, bool> = self
             .0
-            .of_products("in stock".to_string(), ids, load)
+            .now_of_products("in stock".to_string(), ids, load)
             .await?;
         Ok(found.into_keys().collect())
     }

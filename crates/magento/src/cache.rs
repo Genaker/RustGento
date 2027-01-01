@@ -1,29 +1,70 @@
-use crate::Result;
+use crate::{Result, Tags};
+use moka::sync::Cache as Moka;
+use moka::Expiry;
 use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type Kept = Arc<dyn Any + Send + Sync>;
-/// id => until when, and what the database has for it; `None`: it has nothing.
-type Space = HashMap<i64, (Instant, Option<Kept>)>;
 
-/// The memory of the application: what changes seldom (settings, stores,
-/// attributes) by a key, and what belongs to a product or a category by its
-/// id. The database is asked only for what is not here.
-#[derive(Default)]
-pub(crate) struct Cache {
-    by_key: Mutex<HashMap<String, (Instant, Kept)>>,
-    by_id: Mutex<HashMap<String, Space>>,
-    /// How many ids are kept, in all spaces.
-    kept: AtomicUsize,
+/// What is kept, and for how long; `None`: the database has nothing for this id.
+#[derive(Clone)]
+struct Entry {
+    value: Option<Kept>,
+    time: Duration,
+    /// The tags of Magento that the value was made of: an answer that uses the value has them too.
+    tags: Arc<[String]>,
 }
 
-/// More ids than this are not kept: the memory starts again.
-const MOST: usize = 5_000_000;
-const MOST_KEYS: usize = 20_000;
+/// Every entry lives for its own time.
+struct Lives;
+
+impl<K> Expiry<K, Entry> for Lives {
+    fn expire_after_create(&self, _: &K, entry: &Entry, _: Instant) -> Option<Duration> {
+        Some(entry.time)
+    }
+
+    fn expire_after_update(
+        &self,
+        _: &K,
+        entry: &Entry,
+        _: Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(entry.time)
+    }
+}
+
+/// The memory of the application, on the cache library `moka`: what changes seldom (settings, stores,
+/// attributes) by a key, and what belongs to a product or a category by its id. The database is asked
+/// only for what is not here. The library ends what is too old and keeps the memory within its size.
+pub(crate) struct Cache {
+    by_key: Moka<String, Entry>,
+    /// (the kind of data and all that it depends on, id)
+    by_id: Moka<(Arc<str>, i64), Entry>,
+}
+
+/// More ids than this are not kept: the library drops what was used least.
+const MOST: u64 = 5_000_000;
+/// Addresses that visitors invent must not fill the memory.
+const MOST_KEYS: u64 = 20_000;
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache {
+            by_key: Moka::builder()
+                .max_capacity(MOST_KEYS)
+                .expire_after(Lives)
+                .build(),
+            by_id: Moka::builder()
+                .max_capacity(MOST)
+                .expire_after(Lives)
+                .build(),
+        }
+    }
+}
 
 impl Cache {
     pub async fn remember<T, F>(&self, key: &str, time: Duration, make: F) -> Result<Arc<T>>
@@ -31,25 +72,24 @@ impl Cache {
         T: Send + Sync + 'static,
         F: Future<Output = Result<T>>,
     {
-        let kept = self
-            .by_key
-            .lock()
-            .unwrap()
-            .get(key)
-            .filter(|(until, _)| *until > Instant::now())
-            .map(|(_, value)| value.clone());
-        if let Some(value) = kept.and_then(|value| value.downcast::<T>().ok()) {
-            return Ok(value);
-        }
-        let value = Arc::new(make.await?);
-        if !time.is_zero() {
-            let until = Instant::now() + time;
-            let mut by_key = self.by_key.lock().unwrap();
-            // addresses that visitors invent must not fill the memory
-            if by_key.len() >= MOST_KEYS {
-                by_key.clear();
+        if let Some(entry) = self.by_key.get(key) {
+            if let Some(value) = entry.value.and_then(|value| value.downcast::<T>().ok()) {
+                // the menu from the memory is made of the same categories as the menu from the database
+                entry.tags.iter().for_each(|tag| Tags::add(tag.clone()));
+                return Ok(value);
             }
-            by_key.insert(key.to_string(), (until, value.clone()));
+        }
+        // on the heap: what is made may itself remember things, and the stack is not for that
+        let (value, tags) = Tags::of(Box::pin(make)).await;
+        let value = Arc::new(value?);
+        tags.iter().for_each(|tag| Tags::add(tag.clone()));
+        if !time.is_zero() {
+            let entry = Entry {
+                value: Some(value.clone()),
+                time,
+                tags: tags.into(),
+            };
+            self.by_key.insert(key.to_string(), entry);
         }
         Ok(value)
     }
@@ -74,45 +114,37 @@ impl Cache {
         if time.is_zero() {
             return load(ids.to_vec()).await;
         }
-        let now = Instant::now();
+        let space: Arc<str> = Arc::from(space);
         let mut found = HashMap::with_capacity(ids.len());
         let mut missing = Vec::new();
-        {
-            let by_id = self.by_id.lock().unwrap();
-            let space = by_id.get(space);
-            for id in ids {
-                match space
-                    .and_then(|space| space.get(id))
-                    .filter(|(until, _)| *until > now)
-                {
-                    Some((_, Some(value))) => {
-                        if let Some(value) = value.downcast_ref::<T>() {
-                            found.insert(*id, value.clone());
-                        }
+        for id in ids {
+            match self.by_id.get(&(space.clone(), *id)) {
+                Some(entry) => {
+                    let value = entry
+                        .value
+                        .as_ref()
+                        .and_then(|value| value.downcast_ref::<T>());
+                    if let Some(value) = value {
+                        found.insert(*id, value.clone());
                     }
-                    Some((_, None)) => {}
-                    // an id that is asked twice is loaded and kept once
-                    None if !missing.contains(id) => missing.push(*id),
-                    None => {}
                 }
+                // an id that is asked twice is loaded and kept once
+                None if !missing.contains(id) => missing.push(*id),
+                None => {}
             }
         }
         if missing.is_empty() {
             return Ok(found);
         }
         let mut loaded = load(missing.clone()).await?;
-        let until = Instant::now() + time;
-        if self.kept.load(Ordering::Relaxed) + missing.len() > MOST {
-            self.clear();
-        }
-        let mut by_id = self.by_id.lock().unwrap();
-        let space = by_id.entry(space.to_string()).or_default();
         for id in missing {
             let value = loaded.remove(&id);
-            let kept: Option<Kept> = value.clone().map(|value| Arc::new(value) as Kept);
-            if space.insert(id, (until, kept)).is_none() {
-                self.kept.fetch_add(1, Ordering::Relaxed);
-            }
+            let entry = Entry {
+                value: value.clone().map(|value| Arc::new(value) as Kept),
+                time,
+                tags: Arc::default(),
+            };
+            self.by_id.insert((space.clone(), id), entry);
             if let Some(value) = value {
                 found.insert(id, value);
             }
@@ -122,19 +154,20 @@ impl Cache {
 
     /// How many ids are in the memory.
     pub fn size(&self) -> usize {
-        self.kept.load(Ordering::Relaxed)
+        self.by_id.run_pending_tasks();
+        self.by_id.entry_count() as usize
     }
 
     pub fn clear(&self) {
-        self.by_key.lock().unwrap().clear();
-        self.by_id.lock().unwrap().clear();
-        self.kept.store(0, Ordering::Relaxed);
+        self.by_key.invalidate_all();
+        self.by_id.invalidate_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     async fn squares(
         cache: &Cache,
@@ -189,6 +222,25 @@ mod tests {
             4,
             "after a change the database is asked again"
         );
+    }
+
+    #[tokio::test]
+    async fn what_is_remembered_keeps_the_tags_it_was_made_of() {
+        let cache = Cache::default();
+        let menu = || async {
+            let made = async {
+                Tags::add("CAT_C_5".into());
+                Ok("the menu")
+            };
+            cache
+                .remember("menu", Duration::from_secs(60), made)
+                .await
+                .unwrap()
+        };
+        for time in ["from the database", "from the memory"] {
+            let (_, tags) = Tags::of(menu()).await;
+            assert_eq!(tags, ["CAT_C_5"], "{time}");
+        }
     }
 
     #[tokio::test]

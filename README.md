@@ -188,7 +188,8 @@ Rust is the application, the database gives persistence. What the `magento` libr
 attributes) stays in the memory of the process, by id, as in a key-value store. A request takes from the memory what is
 there and asks the database, in one query for each kind of data, only for the ids that are not. Search and filters
 stay with OpenSearch; the same question to it is answered from the memory too. Cart, checkout and customers stay with
-Magento and are never kept.
+Magento and are never kept. Prices and stock are read from the database every time, see below; the table was
+measured before that.
 
 Where the time of one request goes, before and after (MySQL, the fifth request, milliseconds; in brackets the number
 of queries):
@@ -241,27 +242,65 @@ Pages a second with 8 visitors at once, MySQL (a kept answer takes 0.4 ms, of wh
 | Search | 90 (25 ms) | 1,400 (3 ms) | 6,830 |
 | CMS page | 2,960 (2 ms) | 7,010 | 7,980 |
 
-**The catalog in the memory of the application is a switch of its own**, `MAGENTO_CATALOG_MEMORY`. Without the
-cache of whole answers it is on. With that cache it is off unless it is switched on: an answer that Magento has
-taken away has to be made from the database, not from what the application still remembers of the product. Only
-the settings, the stores and the attributes stay in the memory then. An id is looked
-at in Redis once a second at most, in one call for all the ids of a list.
+The middle column was measured while prices and stock were still kept; they are read from the database now (see
+below), so a page made without the cache of whole answers costs a few queries more than there.
+
+### Products and categories, by Magento's tags too
+
+What is read of one product or one category (attributes, pictures, variants, links, reviews, addresses) is kept as
+an entry of its own as well: `CAT_P_12` holds product 12, under the tag `CAT_P_12`. A page that Magento has taken
+away is then made again mostly from these entries, and a page that cannot be kept at all (a customer who is logged
+in, a cart with goods) does not read the whole product from the database. Magento takes such an entry away with
+the same tag as the pages.
+
+**Prices and stock are never kept as data.** They are read from the database for every answer that is made; they
+are inside a kept whole answer only, which Magento takes away when the product is saved. Search, filters and
+category listings are asked of OpenSearch; cart, checkout and customers stay with Magento.
+
+`MAGENTO_CATALOG_CACHE` says where these entries live:
+
+| Value | |
+|---|---|
+| `redis` | In the Redis cache of Magento, by tags; shared by all processes and servers. The default when `MAGENTO_CACHE_REDIS` is set |
+| `process` | In the memory of the Rust process (the `moka` library), for `MAGENTO_MEMORY_SECONDS`; all threads of the server share it, another server has its own. The default without Redis. Magento cannot take anything away from there, so with whole answers in Redis a page can be made again from data up to that many seconds old |
+| `none` | Nowhere: every answer that is made reads the database |
+
+`MAGENTO_PAGE_CACHE=0` switches the whole answers off and leaves the rest: for a shop that changes so often that
+kept pages would not live.
+
+A configurable product page, MySQL, 8 visitors at once:
+
+| | Pages a second | One page | Queries | Redis reads |
+|---|---|---|---|---|
+| Whole answer from Magento's Redis | 7,450 | 0.5 ms | 0 | 1 |
+| No whole answers, catalog in Magento's Redis | 305 | 17.5 ms | 21 | 14 |
+| No Redis, catalog in the process | 550 | 9.2 ms | 13 | 0 |
+
+The queries that are left are the prices, the stock and what belongs to the page and not to one product.
+
+What is not kept as a whole answer: an HTMX part of a page, a GraphQL answer with `errors`, an answer that was
+made of nothing with a tag (Magento could never take it away). A kept answer comes back with all its headers.
+Redis gets 0.3 s to answer; when it does not, the answer is made from the database.
+
+One thing to know: between reading the database and writing the entry there are some milliseconds. When Magento
+saves the product exactly then, the old answer stays until `MAGENTO_CACHE_SECONDS` or the next save.
 
 For a shop without a Redis cache there is also `MAGENTO_MEMORY_CHECK_SECONDS`: one query to the database that
 often, and the memory starts again when Magento has saved something. It is off by default.
 
 | Variable | Default | |
 |---|---|---|
-| `MAGENTO_MEMORY_SECONDS` | `60` | How long data stays in the memory; `0` switches the memory off, every request reads the database |
-| `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it whole answers (pages, GraphQL) are kept there under Magento's tags, and Magento itself takes away the answers of what it has changed |
-| `MAGENTO_CACHE_SECONDS` | `3600` | How long an entry stays there when Magento does not take it away earlier |
-| `MAGENTO_CATALOG_MEMORY` | on without `MAGENTO_CACHE_REDIS`, off with it | `1`/`0`: whether the data of products and categories is kept in the memory of the application |
+| `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it whole answers (pages, GraphQL) and the data of products and categories are kept there under Magento's tags, and Magento itself takes away what it has changed |
 | `MAGENTO_CACHE_PREFIX` | empty | `id_prefix` of the cache in Magento's `app/etc/env.php` |
 | `MAGENTO_CACHE_FORMAT` | `symfony` | `symfony` for new versions of Magento, `zend` for 2.4.8 and older |
+| `MAGENTO_CACHE_SECONDS` | `3600` | How long an entry stays there when Magento does not take it away earlier |
+| `MAGENTO_PAGE_CACHE` | on with `MAGENTO_CACHE_REDIS` | `0`: no whole answers |
+| `MAGENTO_CATALOG_CACHE` | `redis` with `MAGENTO_CACHE_REDIS`, else `process` | `redis`, `process` or `none`: where the data of products and categories is kept |
+| `MAGENTO_MEMORY_SECONDS` | `60` | How long data stays in the memory of the process (settings, stores, attributes always; the catalog with `process`); `0` switches it off |
 | `MAGENTO_MEMORY_CHECK_SECONDS` | `0` | For a shop without a Redis cache: how often the database is asked whether Magento has changed; `0`: not at all |
 | `MAGENTO_MEMORY_WARM` | unset | `1` reads the whole catalog of the default store view into the memory at the start: the demo store's 2,046 products take 0.6 s and about 32 MB (the process grows from 9 MB to 41 MB) |
 
-`/graphql` and every page of the shop answer with a `Server-Timing` header: `sql`, `search`, `magento` and `rust` in
+`/graphql` and every page of the shop answer with a `Server-Timing` header: `sql`, `search`, `cache`, `magento` and `rust` in
 milliseconds, with the number of queries. `RUSTGENTO_PROFILE=1` adds the header `x-rustgento-parts` with every query
 and its time.
 

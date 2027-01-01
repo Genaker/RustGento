@@ -31,6 +31,14 @@ fn shop(db: Db, seconds: u64) -> Magento {
     Magento::new(db, options)
 }
 
+/// How many queries asked for what is kept. The prices and the stock are never kept, they are read from the
+/// database every time; what is read from the cache of Magento is not a query.
+fn kept_data(parts: &[magento::Part]) -> usize {
+    let now = |what: &str| what.contains("price") || what.contains("stock");
+    let queries = parts.iter().filter(|part| part.kind == "sql");
+    queries.filter(|part| !now(&part.what)).count()
+}
+
 /// Everything that a product page shows.
 fn page() -> Parts {
     let card = || Some(Box::new(Parts::with_attributes(&["small_image"])));
@@ -61,8 +69,7 @@ async fn products(shop: &Magento) -> (Vec<Value>, usize) {
     };
     let ((products, _, _), parts) = Meter::of(work).await;
     // what is read from the cache of Magento is not a query
-    let queries = parts.iter().filter(|part| part.kind != "cache");
-    (products, queries.count())
+    (products, kept_data(&parts))
 }
 
 #[tokio::test]
@@ -161,10 +168,15 @@ async fn the_whole_catalog_in_the_memory() {
             found > 50 && addresses > 50,
             "{name}: {found} products, {addresses} addresses"
         );
-        let asked: Vec<&str> = parts.iter().map(|part| part.what.as_str()).collect();
+        assert_eq!(
+            kept_data(&parts),
+            0,
+            "{name}: only the prices and the stock are read from the database"
+        );
         assert!(
-            asked.is_empty(),
-            "{name}: the database was asked: {asked:#?}"
+            parts.len() < 25,
+            "{name}: {} queries for 300 products",
+            parts.len()
         );
     }
 }
@@ -258,8 +270,11 @@ async fn magento_takes_away_the_answers_of_what_it_has_changed() {
                 "{name}: a new answer is made from the database"
             );
 
-            let ((products, _), tags) = magento::Tags::of(products(&kept)).await;
-            let id = products[2]["id"].as_i64().unwrap();
+            let ((read, first), tags) = magento::Tags::of(products(&kept)).await;
+            // the products themselves are kept there too, each under its tag
+            let again = products(&kept).await.1;
+            assert!(again < first / 2, "{name}: {again} queries after {first}");
+            let id = read[2]["id"].as_i64().unwrap();
             assert!(tags.contains(&format!("CAT_P_{id}")), "{name}: {tags:?}");
             assert!(
                 tags.iter().any(|tag| tag.starts_with("CAT_C_")),
@@ -281,6 +296,12 @@ async fn magento_takes_away_the_answers_of_what_it_has_changed() {
                 None,
                 "{name}: Magento took it away"
             );
+            let after = products(&kept).await.1;
+            assert!(
+                after > again,
+                "{name}: the product is read from the database again"
+            );
+            assert_eq!(products(&kept).await.1, again, "{name}: and kept again");
             let stayed = kept.page("another page").await;
             assert_eq!(stayed.as_deref(), Some("another answer"), "{name}");
         }

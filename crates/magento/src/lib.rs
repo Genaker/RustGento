@@ -82,12 +82,27 @@ pub struct Options {
     /// For how many seconds what was read from the database stays in the memory of the application;
     /// 0: nothing is kept, every request reads the database. Without a value: 60.
     pub memory_seconds: Option<u64>,
-    /// Whether the data of products and categories is kept in the memory of the application. Without a
-    /// value: yes, unless whole answers are kept in the cache of Magento.
-    pub catalog_memory: Option<bool>,
+    /// Where the data of products and categories is kept: `redis` (the Redis cache of Magento, under its
+    /// tags: shared by every server), `process` (the cache of this process, shared by its threads, for
+    /// `memory_seconds`) or `none`. Without a value: `redis` where that cache is used, `process` otherwise.
+    /// The prices and the stock are never kept.
+    pub catalog_cache: Option<String>,
+    /// Whether whole answers (pages, answers of GraphQL) are kept in the Redis cache of Magento. Without a
+    /// value: yes, where that cache is used.
+    pub page_cache: Option<bool>,
     /// For how many seconds an entry stays in the Redis cache of Magento when Magento does not take it
     /// away earlier. Without a value: an hour.
     pub cache_seconds: Option<u64>,
+}
+
+/// Where the data of products and categories is kept.
+#[derive(PartialEq)]
+enum Catalog {
+    /// In the Redis cache of Magento, under Magento's tags: Magento takes away what it has changed.
+    Redis,
+    /// In the memory of the application, for a time.
+    Memory,
+    Nowhere,
 }
 
 impl Options {
@@ -102,7 +117,10 @@ impl Options {
             memory_seconds: std::env::var("MAGENTO_MEMORY_SECONDS")
                 .ok()
                 .and_then(|seconds| seconds.parse().ok()),
-            catalog_memory: std::env::var("MAGENTO_CATALOG_MEMORY")
+            catalog_cache: std::env::var("MAGENTO_CATALOG_CACHE")
+                .ok()
+                .filter(|value| !value.is_empty()),
+            page_cache: std::env::var("MAGENTO_PAGE_CACHE")
                 .ok()
                 .filter(|value| !value.is_empty())
                 .map(|value| value == "1"),
@@ -157,10 +175,9 @@ impl Magento {
     }
     /// How long the data of products and categories stays in the memory.
     pub fn memory(&self) -> Duration {
-        // an answer that Magento has taken away is made again from the database, not from what is kept here
-        let on = self.options.catalog_memory.unwrap_or(self.shared.is_none());
-        Duration::from_secs(if on {
-            self.options.memory_seconds.unwrap_or(60)
+        let seconds = self.options.memory_seconds.unwrap_or(60);
+        Duration::from_secs(if self.catalog() == Catalog::Memory {
+            seconds
         } else {
             0
         })
@@ -181,7 +198,8 @@ impl Magento {
         self.cache.by_ids(&space, ids, self.memory(), load).await
     }
 
-    /// [`Magento::by_ids`] for what belongs to a product: the answer that is made of it has the product's tag.
+    /// [`Magento::by_ids`] for what belongs to a product: the answer that is made of it has the product's
+    /// tag, and in the Redis cache of Magento the data itself is kept under that tag too.
     pub(crate) async fn of_products<T, F, L>(
         &self,
         space: String,
@@ -189,14 +207,32 @@ impl Magento {
         load: L,
     ) -> Result<std::collections::HashMap<i64, T>>
     where
-        T: Clone + Send + Sync + 'static,
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
         L: FnOnce(Vec<i64>) -> F,
         F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
     {
         for id in ids {
             Tags::add(format!("CAT_P_{id}"));
         }
-        self.by_ids(space, ids, load).await
+        self.tagged("CAT_P", space, ids, load).await
+    }
+
+    /// What changes with every order and every rule, the prices and the stock of products: always read from
+    /// the database, never kept as data. The answer that is made of it has the product's tag.
+    pub(crate) async fn now_of_products<T, F, L>(
+        &self,
+        _space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        for id in ids {
+            Tags::add(format!("CAT_P_{id}"));
+        }
+        load(ids.to_vec()).await
     }
 
     /// [`Magento::by_ids`] for what belongs to a category, with the tags of the category and of its list
@@ -208,7 +244,7 @@ impl Magento {
         load: L,
     ) -> Result<std::collections::HashMap<i64, T>>
     where
-        T: Clone + Send + Sync + 'static,
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
         L: FnOnce(Vec<i64>) -> F,
         F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
     {
@@ -216,7 +252,83 @@ impl Magento {
             Tags::add(format!("CAT_C_{id}"));
             Tags::add(format!("CAT_C_P_{id}"));
         }
-        self.by_ids(space, ids, load).await
+        self.tagged("CAT_C", space, ids, load).await
+    }
+
+    /// id => what `load` gives for it, from the Redis cache of Magento: one call reads all the ids, `load`
+    /// gets those that are not there, and they are written under Magento's tag `{tag}_{id}`. Nobody has to
+    /// clear them: Magento does, with its own entries. Where the catalog is not kept there: [`Magento::by_ids`].
+    async fn tagged<T, F, L>(
+        &self,
+        tag: &str,
+        space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|_| self.catalog() == Catalog::Redis)
+        else {
+            return self.by_ids(space, ids, load).await;
+        };
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let mut asked: Vec<i64> = ids.to_vec();
+        asked.sort_unstable();
+        asked.dedup();
+        let key = |id: &i64| format!("{space} {id}");
+        let keys: Vec<String> = asked.iter().map(key).collect();
+        let kept = shared.read(&keys).await.unwrap_or_else(|problem| {
+            tracing::warn!("the cache of Magento does not answer: {problem}");
+            vec![None; keys.len()]
+        });
+        let mut found = std::collections::HashMap::with_capacity(asked.len());
+        let mut missing = Vec::new();
+        for (id, value) in asked.iter().zip(kept) {
+            // an entry says what the database has for the id, or that it has nothing
+            match value.and_then(|value| serde_json::from_str::<Option<T>>(&value).ok()) {
+                Some(Some(value)) => {
+                    found.insert(*id, value);
+                }
+                Some(None) => {}
+                None => missing.push(*id),
+            }
+        }
+        if missing.is_empty() {
+            return Ok(found);
+        }
+        let loaded = load(missing.clone()).await?;
+        let entries: Vec<magento_redis_cache::Entry> = missing
+            .iter()
+            .map(|id| magento_redis_cache::Entry {
+                key: key(id),
+                value: serde_json::to_string(&loaded.get(id)).unwrap_or_else(|_| "null".into()),
+                tags: vec![format!("{tag}_{id}")],
+            })
+            .collect();
+        let seconds = self.options.cache_seconds.unwrap_or(3600);
+        if let Err(problem) = shared.write(&entries, seconds).await {
+            tracing::warn!("the cache of Magento takes no entry: {problem}");
+        }
+        found.extend(loaded);
+        Ok(found)
+    }
+
+    /// Where the data of products and categories is kept: `MAGENTO_CATALOG_CACHE`.
+    fn catalog(&self) -> Catalog {
+        match (self.options.catalog_cache.as_deref(), self.shared.is_some()) {
+            (Some("process" | "memory"), _) => Catalog::Memory,
+            (Some("none"), _) => Catalog::Nowhere,
+            (_, true) => Catalog::Redis,
+            (_, false) => Catalog::Memory,
+        }
     }
 
     /// Keeps whole answers (a page, an answer of GraphQL) in the Redis cache of Magento, see
@@ -234,9 +346,9 @@ impl Magento {
         Ok(())
     }
 
-    /// Whether whole answers are kept, see [`Magento::use_cache_of_magento`].
+    /// Whether whole answers are kept, see [`Magento::use_cache_of_magento`]; `MAGENTO_PAGE_CACHE=0` says no.
     pub fn keeps_pages(&self) -> bool {
-        self.shared.is_some()
+        self.shared.is_some() && self.options.page_cache != Some(false)
     }
 
     /// The answer that was kept for this key, if Magento has not taken it away. `key`: all that the answer

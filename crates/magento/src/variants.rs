@@ -13,7 +13,7 @@ impl Variants<'_> {
             "offers", store.website_id, store.customer_group_id
         );
         let load = |ids: Vec<i64>| async move { self.offers_of(&ids, store).await };
-        self.0.of_products(space, ids, load).await
+        self.0.now_of_products(space, ids, load).await
     }
 
     async fn offers_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {

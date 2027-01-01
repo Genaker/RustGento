@@ -5,7 +5,7 @@
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use magento::{Magento, Tags};
@@ -17,6 +17,15 @@ const HEADER: &str = "x-rustgento-cache";
 const LARGEST: usize = 2_000_000;
 /// These always depend on the visitor.
 const NEVER: [&str; 5] = ["/checkout", "/customer", "/static", "/api", "/health"];
+/// These belong to one delivery of the answer, not to the answer.
+const NOT_KEPT: [&str; 6] = [
+    "set-cookie",
+    "server-timing",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    HEADER,
+];
 
 pub async fn page_cache(
     State(shop): State<Arc<Magento>>,
@@ -27,6 +36,7 @@ pub async fn page_cache(
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
+    let graphql = parts.uri.path() == "/graphql";
     let Ok(body) = to_bytes(body, LARGEST).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
@@ -39,23 +49,17 @@ pub async fn page_cache(
         return kept;
     }
     let (response, tags) = Tags::of(next.run(request)).await;
-    if !same_for_everyone(&response) {
+    // what is made of nothing that Magento knows, Magento would never take away
+    if tags.is_empty() || !same_for_everyone(&response) {
         return response;
     }
     let (mut parts, body) = response.into_parts();
     let Ok(body) = to_bytes(body, LARGEST).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    if let Ok(text) = std::str::from_utf8(&body) {
-        let kind = parts.headers.get(header::CONTENT_TYPE);
-        let kind = kind
-            .and_then(|kind| kind.to_str().ok())
-            .unwrap_or("text/html");
-        // what the page says to browsers ("private": it has the visitor's cart on it) goes with it
-        let browsers = parts.headers.get(header::CACHE_CONTROL);
-        let browsers = browsers.and_then(|value| value.to_str().ok());
-        let kept =
-            serde_json::json!({"type": kind, "browsers": browsers, "body": text}).to_string();
+    let text = std::str::from_utf8(&body).ok();
+    if let Some(text) = text.filter(|text| !(graphql && has_errors(text))) {
+        let kept = to_keep(&parts.headers, text);
         shop.keep_page(&key, kept, tags).await;
         parts
             .headers
@@ -91,6 +95,10 @@ fn key(request: &Parts, body: &Bytes) -> Option<String> {
     if request.method != Method::GET || NEVER.iter().any(|never| path.starts_with(never)) {
         return None;
     }
+    // a piece of a page for HTMX has the address of the page
+    if headers.contains_key("hx-request") {
+        return None;
+    }
     // a customer who is logged in and a message for this visitor are not for everyone
     if cookie(headers, "token").is_some() || cookie(headers, "notice").is_some() {
         return None;
@@ -123,21 +131,32 @@ fn same_for_everyone(response: &Response) -> bool {
         && !browsers.is_some_and(|value| value.contains("no-store"))
 }
 
+/// An answer of GraphQL that says what went wrong: the next one may be right.
+fn has_errors(answer: &str) -> bool {
+    let answer = serde_json::from_str::<serde_json::Value>(answer);
+    answer.map_or(true, |answer| answer.get("errors").is_some())
+}
+
+/// The answer as it is kept: its text with its headers, as those of the shop's security.
+fn to_keep(headers: &HeaderMap, text: &str) -> String {
+    let kept = headers.iter().filter_map(|(name, value)| {
+        let value = value.to_str().ok()?;
+        (!NOT_KEPT.contains(&name.as_str())).then(|| [name.as_str(), value])
+    });
+    let kept: Vec<[&str; 2]> = kept.collect();
+    serde_json::json!({"headers": kept, "body": text}).to_string()
+}
+
 fn from_kept(kept: &str) -> Option<Response> {
     let kept: serde_json::Value = serde_json::from_str(kept).ok()?;
-    let kind = HeaderValue::from_str(kept["type"].as_str()?).ok()?;
-    let body = kept["body"].as_str()?.to_string();
-    let mut response = body.into_response();
-    response.headers_mut().insert(header::CONTENT_TYPE, kind);
-    if let Some(browsers) = kept["browsers"].as_str() {
-        let browsers = HeaderValue::from_str(browsers).ok()?;
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, browsers);
+    // only the headers that were kept: the type of the answer is one of them
+    let mut response = Response::new(Body::from(kept["body"].as_str()?.to_string()));
+    let headers = response.headers_mut();
+    for header in kept["headers"].as_array()? {
+        let name = HeaderName::from_bytes(header[0].as_str()?.as_bytes()).ok()?;
+        headers.append(name, HeaderValue::from_str(header[1].as_str()?).ok()?);
     }
-    response
-        .headers_mut()
-        .insert(HEADER, HeaderValue::from_static("HIT"));
+    headers.insert(HEADER, HeaderValue::from_static("HIT"));
     Some(response)
 }
 
@@ -169,6 +188,11 @@ mod tests {
             None
         );
         assert_eq!(asked("GET", page, &[("cookie", "notice=Added")], ""), None);
+        assert_eq!(
+            asked("GET", page, &[("hx-request", "true")], ""),
+            None,
+            "a piece of the page"
+        );
         assert_eq!(asked("POST", page, &[], ""), None);
         for never in [
             "/checkout/cart",
@@ -190,6 +214,14 @@ mod tests {
         assert_eq!(asked("POST", "/graphql", &customer, question), None);
         let mutation = r#"{"query":"mutation { createGuestCart { cart { id } } }"}"#;
         assert_eq!(asked("POST", "/graphql", &[], mutation), None);
+        assert!(has_errors(
+            r#"{"errors":[{"message":"Internal server error"}]}"#
+        ));
+        assert!(has_errors(
+            r#"{"data":{"products":null},"errors":[{"message":"x"}]}"#
+        ));
+        assert!(has_errors("not json"));
+        assert!(!has_errors(r#"{"data":{"products":{"total_count":3}}}"#));
     }
 
     #[test]
@@ -197,7 +229,7 @@ mod tests {
         let answer = |status: StatusCode, header: Option<(&str, &str)>| {
             let mut response = (status, "ok").into_response();
             if let Some((name, value)) = header {
-                let name = axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+                let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
                 response
                     .headers_mut()
                     .insert(name, HeaderValue::from_str(value).unwrap());
@@ -222,18 +254,26 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_answer_comes_back_as_it_was() {
-        let kept =
-            serde_json::json!({"type": "application/json", "body": "{\"data\":1}"}).to_string();
-        let response = from_kept(&kept).unwrap();
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-        assert_eq!(response.headers()[HEADER], "HIT");
+    fn a_kept_answer_comes_back_with_its_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("content-type", "text/html; charset=utf-8"),
+            ("cache-control", "private, no-cache"),
+            ("content-security-policy", "default-src 'self'"),
+            ("server-timing", "sql;dur=3"),
+            ("content-length", "3"),
+        ] {
+            let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        let response = from_kept(&to_keep(&headers, "<p>")).unwrap();
+        let again = response.headers();
+        assert_eq!(again[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(again[header::CACHE_CONTROL], "private, no-cache");
+        assert_eq!(again["content-security-policy"], "default-src 'self'");
+        assert_eq!(again[HEADER], "HIT");
+        assert!(!again.contains_key("server-timing"));
+        assert!(!again.contains_key("content-length"));
         assert!(from_kept("not json").is_none());
-        let page = serde_json::json!({"type": "text/html", "browsers": "private, no-cache", "body": "<p>"});
-        let response = from_kept(&page.to_string()).unwrap();
-        assert_eq!(
-            response.headers()[header::CACHE_CONTROL],
-            "private, no-cache"
-        );
     }
 }

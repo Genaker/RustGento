@@ -20,4 +20,5 @@ sha2 = "0.10"
 md5 = "0.7"
 html-escape = "0.2"
 futures = "0.3"
+moka = { version = "0.12", features = ["sync"] }
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
