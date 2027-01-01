@@ -2,7 +2,7 @@
 use crate::query::{answer, plan};
 use crate::schema::Schema;
 use crate::views::{page_info, Views, LINKS};
-use crate::{Failure, Selected};
+use crate::{Failure, Node, Selected};
 use magento::{id_of_uid, json, unique, Fields, Magento, Map, Parts, Row, Search, Value};
 use std::sync::Arc;
 
@@ -30,10 +30,15 @@ pub struct Visitor<'a> {
     pub currency: Option<&'a str>,
 }
 
+/// How many different queries are kept read.
+const PLANS: u64 = 2000;
+
 /// Answers a request with the data, or with the reason why there is none.
 pub struct GraphQL {
     magento: Arc<Magento>,
     schema: Schema,
+    /// What a request asks for, by its text: a shop sends the same few queries again and again.
+    plans: moka::sync::Cache<String, Arc<Vec<Node>>>,
 }
 
 impl GraphQL {
@@ -41,7 +46,29 @@ impl GraphQL {
         GraphQL {
             magento,
             schema: Schema::magento(),
+            plans: moka::sync::Cache::new(PLANS),
         }
+    }
+
+    /// The fields the request asks for. A query read once is not read again; one that is not valid
+    /// is not kept.
+    fn plan(&self, request: &Value, query: &str) -> Answer<Arc<Vec<Node>>> {
+        let operation = request["operationName"].as_str();
+        let key = format!(
+            "{query}\u{0}{}\u{0}{}",
+            operation.unwrap_or(""),
+            request["variables"]
+        );
+        if let Some(nodes) = self.plans.get(&key) {
+            return Ok(nodes);
+        }
+        let variables = request["variables"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let nodes = Arc::new(plan(&self.schema, query, operation, &variables)?);
+        self.plans.insert(key, nodes.clone());
+        Ok(nodes)
     }
 
     /// `request`: `{"query": ..., "variables": ..., "operationName": ...}`
@@ -52,16 +79,7 @@ impl GraphQL {
         else {
             return Err(Failure::Invalid("Query is missing".into()));
         };
-        let variables = request["variables"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let nodes = plan(
-            &self.schema,
-            query,
-            request["operationName"].as_str(),
-            &variables,
-        )?;
+        let nodes = self.plan(request, query)?;
         let magento = &*self.magento;
         let Some(store) = magento
             .stores()
@@ -82,7 +100,7 @@ impl GraphQL {
             return Err(Failure::left("converted prices"));
         }
         let mut data = Map::new();
-        for node in &nodes {
+        for node in nodes.iter() {
             let value = match &node.ty {
                 None => "Query".into(),
                 Some(ty) => {

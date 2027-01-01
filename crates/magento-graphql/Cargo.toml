@@ -5,6 +5,7 @@ edition = "2021"
 description = "Magento's GraphQL, answered from the database"
 
 [dependencies]
+moka = { version = "0.12", features = ["sync"] }
 magento.workspace = true
 tokio.workspace = true
 serde_json.workspace = true

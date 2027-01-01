@@ -200,7 +200,7 @@ jobs:
         run: |
           cargo test --locked -p magento-graphql --test both_databases -- --nocapture 2>&1 | tee graphql.log
           ! grep "skipped:" graphql.log
-          grep "test result: ok. 3 passed" graphql.log
+          grep "test result: ok. 4 passed" graphql.log
       - name: The storefront - the catalog on both databases, orders of a guest and of a customer through Magento
         run: |
           key=$(php -r '$env = include getenv("MAGENTO_DIR") . "/app/etc/env.php"; echo $env["crypt"]["key"];')

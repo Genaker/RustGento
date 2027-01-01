@@ -219,3 +219,36 @@ fn floats(value: &mut Value) {
         _ => {}
     }
 }
+
+/// A query is read once and kept by its text: the same text with other variables is another
+/// request, and the second time the answer is the same as the first.
+#[tokio::test]
+async fn a_query_kept_read_is_answered_for_its_own_variables() {
+    let Ok(url) = std::env::var("COMPARE_POSTGRES_URL") else {
+        eprintln!("skipped: COMPARE_MYSQL_URL and COMPARE_POSTGRES_URL are not set");
+        return;
+    };
+    let db = Db::connect(&url, Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("cannot connect: {e}"));
+    let server = GraphQL::new(Arc::new(magento::Magento::new(
+        db,
+        magento::Options::from_env(),
+    )));
+    let query =
+        "query($sku: String!) { products(filter: {sku: {eq: $sku}}) { items { sku name } } }";
+    let mut names = Vec::new();
+    for sku in ["24-MB01", "MH01", "24-MB01", "MH01"] {
+        let visitor = Visitor {
+            store: None,
+            authorization: None,
+            currency: None,
+        };
+        let request = json!({"query": query, "variables": {"sku": sku}});
+        let found = server.answer(&request, visitor).await.unwrap();
+        assert_eq!(found["products"]["items"][0]["sku"], sku);
+        names.push(found["products"]["items"][0]["name"].clone());
+    }
+    assert_ne!(names[0], names[1]);
+    assert_eq!(names[..2], names[2..]);
+}

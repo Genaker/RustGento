@@ -166,6 +166,36 @@ impl Product {
     }
 }
 
+/// What is already known of products before they are read: the variants of a configurable product
+/// come from the price index with their prices and their stock.
+#[derive(Default)]
+pub(crate) struct Known {
+    prices: HashMap<i64, Row>,
+    available: std::collections::HashSet<i64>,
+    today: HashMap<i64, f64>,
+}
+
+impl Known {
+    /// `offers`: rows of [`crate::Variants::offers`]; `today`: the prices that replace old rules.
+    pub(crate) fn of_offers<'r>(
+        offers: impl Iterator<Item = &'r Row>,
+        today: &HashMap<i64, f64>,
+    ) -> Self {
+        let mut known = Known {
+            today: today.clone(),
+            ..Known::default()
+        };
+        for offer in offers {
+            let id = offer.int("id");
+            if offer.value("in_stock") == true {
+                known.available.insert(id);
+            }
+            known.prices.insert(id, offer.clone());
+        }
+        known
+    }
+}
+
 fn json(products: Vec<Product>) -> Vec<Value> {
     products.iter().map(Product::json).collect()
 }
@@ -259,6 +289,22 @@ impl Products<'_> {
         parts: &Parts,
         visibilities: Option<&[i64]>,
     ) -> Result<Vec<Product>> {
+        self.read_known(ids, store, parts, visibilities, None).await
+    }
+
+    /// [`Products::read`] that does not ask the database for what is `known` already.
+    pub(crate) async fn read_known(
+        &self,
+        ids: &[i64],
+        store: &Store,
+        parts: &Parts,
+        visibilities: Option<&[i64]>,
+        known: Option<Known>,
+    ) -> Result<Vec<Product>> {
+        let (known_prices, known_stock, today) = match known {
+            Some(known) => (Some(known.prices), Some(known.available), Some(known.today)),
+            None => (None, None, None),
+        };
         let ids = unique(ids.iter().copied());
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -290,7 +336,7 @@ impl Products<'_> {
         // together they are too much for the stack
         let (mut values, prices, rows): (_, _, HashMap<i64, Row>) = tokio::try_join!(
             Box::pin(attributes.values(&ids, &codes, store.store_id, Entity::Product)),
-            Box::pin(price.index(&ids, store)),
+            Box::pin(or_known(known_prices, price.index(&ids, store))),
             Box::pin(m.of_products(space, &ids, load)),
         )?;
         let seen = |id: &i64| {
@@ -311,7 +357,7 @@ impl Products<'_> {
         let (stock, review, images, categories) =
             (m.stock(), m.reviews(), m.images(), m.categories());
         let (available, reviews, mut tiers, mut galleries, mut texts, own) = tokio::try_join!(
-            Box::pin(stock.available(&ids)),
+            Box::pin(or_known(known_stock, stock.available(&ids))),
             Box::pin(when(parts.rating, review.summary(&ids, store))),
             Box::pin(when(parts.tiers, price.tiers(&ids, store))),
             Box::pin(when(parts.gallery, images.galleries(&ids, store))),
@@ -332,7 +378,7 @@ impl Products<'_> {
                 )
             })
             .collect();
-        self.add_ranges(&mut products, store, parts).await?;
+        self.add_ranges(&mut products, store, parts, today).await?;
         if LINKS.iter().any(|(part, _)| parts.linked(part).is_some()) {
             self.add_linked(&mut products, parts, store).await?;
         }
@@ -370,6 +416,7 @@ impl Products<'_> {
         products: &mut [Product],
         store: &Store,
         parts: &Parts,
+        today: Option<HashMap<i64, f64>>,
     ) -> Result<()> {
         let m = self.0;
         let of = |kind: &str| {
@@ -393,7 +440,11 @@ impl Products<'_> {
             .chain(offers.values().flatten().map(|offer| offer.int("id")))
             .chain(in_groups.iter().copied())
             .collect();
-        let today = m.prices().without_old_rules(&all, store).await?;
+        // the prices of today that came with the products cover them when nothing is inside them
+        let today = match today {
+            Some(today) if configurable.is_empty() && grouped.is_empty() => today,
+            _ => m.prices().without_old_rules(&all, store).await?,
+        };
         for one in offers.values_mut().flatten() {
             if let Some(price) = today.get(&one.int("id")) {
                 one.insert("final_price".into(), (*price).into());
@@ -467,7 +518,9 @@ impl Products<'_> {
             one.price.max = high;
         }
         if let (Some(inside), false) = (&parts.variants, configurable.is_empty()) {
-            m.variants().add(products, &offers, store, inside).await?;
+            m.variants()
+                .add(products, &offers, store, inside, &today)
+                .await?;
         }
         if let (Some(inside), false) = (&parts.items, grouped.is_empty()) {
             let items = Box::pin(self.read(&in_groups, store, inside, None)).await?;
@@ -571,6 +624,17 @@ fn product(
         tiers,
         attributes: values,
         ..Product::default()
+    }
+}
+
+/// What is known already, or what `load` gives.
+async fn or_known<T>(
+    known: Option<T>,
+    load: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    match known {
+        Some(known) => Ok(known),
+        None => load.await,
     }
 }
 

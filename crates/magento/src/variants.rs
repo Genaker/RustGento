@@ -1,5 +1,5 @@
-use crate::products::{Product, Variant};
-use crate::{args, Entity, Fields, Magento, Parts, Result, Row, Store};
+use crate::products::{Known, Product, Variant};
+use crate::{args, Fields, Magento, Parts, Result, Row, Store};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 pub struct Variants<'a>(pub &'a Magento);
 
 impl Variants<'_> {
-    /// configurable id => `[{id, price, final_price, in_stock}]`: its variants that are switched on, from the price index
+    /// configurable id => `[{id, price, final_price, min_price, max_price, in_stock}]`: its variants that are switched on, from the price index
     pub async fn offers(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         let space = format!(
             "{} {} {}",
@@ -26,7 +26,7 @@ impl Variants<'_> {
             .0
             .db
             .select(
-                "SELECT l.parent_id, l.product_id AS id, p.price, p.final_price, s.stock_status FROM catalog_product_super_link l
+                "SELECT l.parent_id, l.product_id AS id, p.price, p.final_price, p.min_price, p.max_price, s.stock_status FROM catalog_product_super_link l
                  JOIN catalog_product_index_price p ON p.entity_id = l.product_id AND p.website_id = :website
                    AND p.customer_group_id = :group
                  LEFT JOIN cataloginventory_stock_status s ON s.product_id = l.product_id
@@ -92,6 +92,7 @@ impl Variants<'_> {
         offers: &HashMap<i64, Vec<Row>>,
         store: &Store,
         parts: &Parts,
+        today: &HashMap<i64, f64>,
     ) -> Result<()> {
         let parents: Vec<i64> = products
             .iter()
@@ -110,11 +111,6 @@ impl Variants<'_> {
             .flat_map(|id| &offers[id])
             .map(|offer| offer.int("id"))
             .collect();
-        let chosen = self
-            .0
-            .attributes()
-            .values(&ids, &codes, store.store_id, Entity::Product)
-            .await?;
         let attributes: BTreeSet<i64> = options
             .values()
             .flatten()
@@ -130,7 +126,17 @@ impl Variants<'_> {
             .enumerate()
             .map(|(number, label)| (label.int("id"), number))
             .collect();
-        let inside = Box::pin(self.0.products().read(&ids, store, parts, None)).await?;
+        // one pass: the prices and the stock of the variants came with the offers, and the values a
+        // variant is chosen by are read together with its other attributes
+        let asked: Vec<String> = parts.attributes.clone();
+        let mut with_choice = parts.clone();
+        with_choice
+            .attributes
+            .extend(codes.iter().map(|code| code.to_string()));
+        let known = Known::of_offers(parents.iter().flat_map(|id| &offers[id]), today);
+        let products_of = self.0.products();
+        let inside =
+            Box::pin(products_of.read_known(&ids, store, &with_choice, None, Some(known))).await?;
         let mut inside: HashMap<i64, Product> =
             inside.into_iter().map(|one| (one.id, one)).collect();
         // a variant is moved into its product, not copied; one that belongs to several products is
@@ -145,23 +151,26 @@ impl Variants<'_> {
             let mut variants = Vec::new();
             for offer in &offers[&id] {
                 let variant = offer.int("id");
-                let values = &chosen[&variant];
                 let uses = left.entry(variant).or_default();
                 *uses = uses.saturating_sub(1);
+                let one = if *uses == 0 {
+                    inside.remove(&variant)
+                } else {
+                    inside.get(&variant).cloned()
+                };
+                let Some(mut one) = one else {
+                    continue;
+                };
+                let values = one.attributes.clone();
                 if !own
                     .iter()
                     .all(|option| values.contains_key(option.text("code")))
                 {
                     continue;
                 }
-                let one = if *uses == 0 {
-                    inside.remove(&variant)
-                } else {
-                    inside.get(&variant).cloned()
-                };
-                let Some(one) = one else {
-                    continue;
-                };
+                // what was read only to know the choice is not a part of the variant
+                one.attributes
+                    .retain(|code, _| !codes.contains(&code.as_str()) || asked.contains(code));
                 let choice: Vec<Value> = own
                     .iter()
                     .map(|option| {
