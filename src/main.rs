@@ -6,6 +6,11 @@ mod page_cache;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+/// The answers are built from many small JSON values; this allocator gives and takes them back
+/// faster than the system's.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
@@ -101,7 +106,7 @@ async fn timing(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let started = std::time::Instant::now();
-    let (mut response, parts) = magento::Meter::of(next.run(request)).await;
+    let (mut response, parts) = magento::Meter::of(magento::Kept::during(next.run(request))).await;
     let header = magento::server_timing(&parts, started.elapsed());
     let headers = response.headers_mut();
     if let Ok(value) = header.parse() {

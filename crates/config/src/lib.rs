@@ -65,6 +65,9 @@ impl DbConfig {
     pub async fn build_pool(&self) -> Result<MySqlPool, sqlx::Error> {
         MySqlPoolOptions::new()
             .max_connections(max_connections())
+            // no question to the connection before every query: one that is broken fails its query, and
+            // idle ones are closed after two minutes anyway
+            .test_before_acquire(false)
             .min_connections(0)
             .max_lifetime(Duration::from_secs(5 * 60))
             .idle_timeout(Duration::from_secs(2 * 60))
@@ -107,6 +110,9 @@ impl PgDbConfig {
     pub async fn build_pool(&self) -> Result<PgPool, sqlx::Error> {
         PgPoolOptions::new()
             .max_connections(max_connections())
+            // no question to the connection before every query: one that is broken fails its query, and
+            // idle ones are closed after two minutes anyway
+            .test_before_acquire(false)
             .min_connections(0)
             .max_lifetime(Duration::from_secs(5 * 60))
             .idle_timeout(Duration::from_secs(2 * 60))

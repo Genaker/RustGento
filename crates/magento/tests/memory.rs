@@ -308,3 +308,48 @@ async fn magento_takes_away_the_answers_of_what_it_has_changed() {
     }
     tidy(&mut redis).await;
 }
+
+/// A request asks its questions on the connection it already has, and many requests at once, each
+/// with questions side by side, all get their answers.
+#[tokio::test]
+async fn a_request_keeps_its_connection_between_its_queries() {
+    let Some(databases) = databases().await else {
+        return;
+    };
+    for db in databases {
+        let name = db.driver().name();
+        let sql = match db.driver() {
+            magento::Driver::MySql => "SELECT CONNECTION_ID() AS id",
+            magento::Driver::Postgres => "SELECT pg_backend_pid() AS id",
+        };
+        let twice = magento::Kept::during(async {
+            let first = db.select(sql, &[]).await.unwrap();
+            let second = db.select(sql, &[]).await.unwrap();
+            (format!("{first:?}"), format!("{second:?}"))
+        })
+        .await;
+        assert_eq!(
+            twice.0, twice.1,
+            "{name}: the second query went to another connection"
+        );
+
+        let requests = (0..60).map(|_| {
+            let db = db.clone();
+            tokio::spawn(magento::Kept::during(async move {
+                let (a, b, c) = tokio::join!(
+                    db.select(sql, &[]),
+                    db.select(sql, &[]),
+                    db.select(sql, &[])
+                );
+                let after = db.select(sql, &[]).await;
+                a.is_ok() && b.is_ok() && c.is_ok() && after.is_ok()
+            }))
+        });
+        for request in requests.collect::<Vec<_>>() {
+            assert!(
+                request.await.unwrap(),
+                "{name}: a query of a request failed"
+            );
+        }
+    }
+}

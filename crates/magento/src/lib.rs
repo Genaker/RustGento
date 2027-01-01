@@ -34,7 +34,7 @@ pub use catalog_search::{CatalogSearch, Found, Search, SearchServer};
 pub use categories::Categories;
 pub use cms::Cms;
 pub use customers::Customers;
-pub use database::{server_timing, Meter, Part};
+pub use database::{server_timing, Kept, Meter, Part};
 pub use images::{Images, ROLES};
 pub use prices::{money, Prices};
 pub use products::{Parts, Products};

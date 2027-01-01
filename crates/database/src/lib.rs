@@ -3,11 +3,13 @@
 //! placeholders, upserts, new ids, parameter types and column decoding. The
 //! other crates write SQL that is valid on both.
 
+mod kept;
 mod meter;
 mod query;
 mod rows;
 mod types;
 
+pub use kept::Kept;
 pub use meter::{server_timing, Meter, Part};
 pub use query::{Query, Record, Values};
 pub use rows::{Arg, Fields, Row};
@@ -94,9 +96,26 @@ impl Db {
     /// Rows as JSON objects, of SQL with `:name` parameters (see [`args!`]).
     pub async fn select(&self, sql: &str, args: &[(&str, Arg)]) -> Result<Vec<Row>, sqlx::Error> {
         let started = std::time::Instant::now();
-        let rows = rows::bind_named(self.query(""), sql, args)?
-            .fetch_rows()
-            .await;
+        let rows = match self {
+            Db::MySql(pool) => {
+                let mut connection = Kept::take(pool).await?;
+                let query = Query::mysql_connection(&mut connection, String::new());
+                let rows = rows::bind_named(query, sql, args)?.fetch_rows().await;
+                if rows.is_ok() {
+                    Kept::put(pool, connection);
+                }
+                rows
+            }
+            Db::Postgres(pool) => {
+                let mut connection = Kept::take(pool).await?;
+                let query = Query::postgres_connection(&mut connection, String::new());
+                let rows = rows::bind_named(query, sql, args)?.fetch_rows().await;
+                if rows.is_ok() {
+                    Kept::put(pool, connection);
+                }
+                rows
+            }
+        };
         Meter::add("sql", sql, started);
         rows
     }
