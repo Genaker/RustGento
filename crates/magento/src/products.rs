@@ -156,11 +156,12 @@ impl Products<'_> {
                 .collect())
         };
         let space = format!("products of website {}", store.website_id);
-        // what does not wait for each other is asked of the database at the same time
+        // what does not wait for each other is asked of the database at the same time; each on the heap,
+        // together they are too much for the stack
         let (mut values, prices, rows): (_, _, HashMap<i64, Row>) = tokio::try_join!(
-            attributes.values(&ids, &codes, store.store_id, Entity::Product),
-            price.index(&ids, store),
-            m.of_products(space, &ids, load),
+            Box::pin(attributes.values(&ids, &codes, store.store_id, Entity::Product)),
+            Box::pin(price.index(&ids, store)),
+            Box::pin(m.of_products(space, &ids, load)),
         )?;
         let seen = |id: &i64| {
             let own = &values[id];
@@ -180,12 +181,12 @@ impl Products<'_> {
         let (stock, review, images, categories) =
             (m.stock(), m.reviews(), m.images(), m.categories());
         let (available, reviews, mut tiers, mut galleries, mut texts, own) = tokio::try_join!(
-            stock.available(&ids),
-            when(parts.rating, review.summary(&ids, store)),
-            when(parts.tiers, price.tiers(&ids, store)),
-            when(parts.gallery, images.galleries(&ids, store)),
-            when(parts.reviews, review.of_products(&ids, store)),
-            when(parts.categories, categories.of_products(&ids, store)),
+            Box::pin(stock.available(&ids)),
+            Box::pin(when(parts.rating, review.summary(&ids, store))),
+            Box::pin(when(parts.tiers, price.tiers(&ids, store))),
+            Box::pin(when(parts.gallery, images.galleries(&ids, store))),
+            Box::pin(when(parts.reviews, review.of_products(&ids, store))),
+            Box::pin(when(parts.categories, categories.of_products(&ids, store))),
         )?;
         let mut products: Vec<Value> = ids
             .iter()
@@ -249,8 +250,8 @@ impl Products<'_> {
         let (configurable, grouped) = (of("configurable"), of("grouped"));
         let variants = m.variants();
         let (mut offers, groups) = tokio::try_join!(
-            variants.offers(&configurable, store),
-            variants.groups(&grouped),
+            Box::pin(variants.offers(&configurable, store)),
+            Box::pin(variants.groups(&grouped)),
         )?;
         let in_groups = unique(groups.values().flatten().copied());
         let mut costs = m.prices().index(&in_groups, store).await?;
