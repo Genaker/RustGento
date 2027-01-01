@@ -215,12 +215,13 @@ impl Products<'_> {
                 {
                     picture.insert("label".into(), one["name"].clone());
                 }
-                one["gallery"] = json!(gallery);
+                one["gallery"] = gallery.into_iter().map(Value::Object).collect();
             }
         }
         if parts.reviews {
             for one in &mut products {
-                one["reviews"] = json!(texts.remove(&one.int("id")).unwrap_or_default());
+                let texts = texts.remove(&one.int("id")).unwrap_or_default();
+                one["reviews"] = texts.into_iter().map(Value::Object).collect();
             }
         }
         if parts.categories {

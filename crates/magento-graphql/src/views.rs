@@ -68,7 +68,11 @@ impl<'a> Views<'a> {
 
     fn price(&self, price: &Value) -> Value {
         let (regular, last) = (price.real("regular"), price.real("final"));
-        json!({"regular_price": self.money(regular), "final_price": self.money(last), "discount": self.discount(regular, last, None)})
+        owned([
+            ("regular_price", self.money(regular)),
+            ("final_price", self.money(last)),
+            ("discount", self.discount(regular, last, None)),
+        ])
     }
 
     async fn image(
@@ -149,10 +153,24 @@ impl<'a> Views<'a> {
                 );
             }
             let price = &one["price"];
-            view.insert("price_range".into(), json!({"minimum_price": self.price(&price["min"]), "maximum_price": self.price(&price["max"])}));
+            view.insert(
+                "price_range".into(),
+                owned([
+                    ("minimum_price", self.price(&price["min"])),
+                    ("maximum_price", self.price(&price["max"])),
+                ]),
+            );
             let tiers = one["tiers"].as_array().into_iter().flatten().map(|tier| {
-                let discount = self.discount(price.real("regular"), tier.real("price"), tier.opt_real("percent"));
-                json!({"quantity": tier["quantity"], "final_price": self.money(tier.real("price")), "discount": discount})
+                let discount = self.discount(
+                    price.real("regular"),
+                    tier.real("price"),
+                    tier.opt_real("percent"),
+                );
+                owned([
+                    ("quantity", tier["quantity"].clone()),
+                    ("final_price", self.money(tier.real("price"))),
+                    ("discount", discount),
+                ])
             });
             view.insert("price_tiers".into(), tiers.collect());
             for code in ["short_description", "description"] {
@@ -193,7 +211,11 @@ impl<'a> Views<'a> {
                         let uid = uid(format!("configurable/{}/{}", choice.int("attribute_id"), choice.int("value")));
                         json!({"uid": uid, "code": choice["code"], "value_index": choice["value"], "label": choice["label"]})
                     });
-                    found.push(json!({"attributes": attributes.collect::<Vec<_>>(), "product": self.product(&variant["product"], wanted).await?}));
+                    let attributes = Value::Array(attributes.collect());
+                    found.push(owned([
+                        ("attributes", attributes),
+                        ("product", self.product(&variant["product"], wanted).await?),
+                    ]));
                 }
                 view.insert("variants".into(), found.into());
             }
@@ -213,7 +235,7 @@ impl<'a> Views<'a> {
                 let wanted = asked.get("items").get("product");
                 let mut found = Vec::with_capacity(items.len());
                 for item in items {
-                    found.push(json!({"product": self.product(item, wanted).await?}));
+                    found.push(owned([("product", self.product(item, wanted).await?)]));
                 }
                 view.insert("items".into(), found.into());
             }
@@ -375,6 +397,15 @@ impl<'a> Views<'a> {
             "welcome": stores.config_or("design/header/welcome", store, "Default welcome msg!").await?,
         }))
     }
+}
+
+/// An object of values that are already made. `json!` would copy each of them once more, which is
+/// a whole product for a variant.
+fn owned<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    let fields = fields
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value));
+    Value::Object(fields.collect())
 }
 
 pub fn page_info(page: i64, size: i64, total: i64) -> Value {

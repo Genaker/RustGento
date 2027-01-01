@@ -130,8 +130,14 @@ impl Variants<'_> {
             .map(|(number, label)| (label.int("id"), number))
             .collect();
         let inside = Box::pin(self.0.products().load_any(&ids, store, parts)).await?;
-        let inside: HashMap<i64, Value> =
+        let mut inside: HashMap<i64, Value> =
             inside.into_iter().map(|one| (one.int("id"), one)).collect();
+        // a variant is moved into its product, not copied; one that belongs to several products is
+        // copied for all but the last of them
+        let mut left: HashMap<i64, usize> = HashMap::new();
+        for id in &ids {
+            *left.entry(*id).or_default() += 1;
+        }
         for product in products
             .iter_mut()
             .filter(|one| one["type"] == "configurable")
@@ -140,12 +146,22 @@ impl Variants<'_> {
             let mut own = options.remove(&id).unwrap_or_default();
             let mut variants = Vec::new();
             for offer in &offers[&id] {
-                let values = &chosen[&offer.int("id")];
-                let (Some(one), true) = (
-                    inside.get(&offer.int("id")),
-                    own.iter()
-                        .all(|option| values.contains_key(option.text("code"))),
-                ) else {
+                let variant = offer.int("id");
+                let values = &chosen[&variant];
+                let uses = left.entry(variant).or_default();
+                *uses = uses.saturating_sub(1);
+                if !own
+                    .iter()
+                    .all(|option| values.contains_key(option.text("code")))
+                {
+                    continue;
+                }
+                let one = if *uses == 0 {
+                    inside.remove(&variant)
+                } else {
+                    inside.get(&variant).cloned()
+                };
+                let Some(one) = one else {
                     continue;
                 };
                 let choice: Vec<Value> = own
@@ -156,7 +172,11 @@ impl Variants<'_> {
                         json!({"attribute_id": option["attribute_id"], "code": option["code"], "value": value, "label": label})
                     })
                     .collect();
-                variants.push(json!({"product": one, "choice": choice}));
+                // `json!` would copy the whole product once more
+                let mut variant = serde_json::Map::new();
+                variant.insert("product".to_string(), one);
+                variant.insert("choice".to_string(), Value::Array(choice));
+                variants.push(Value::Object(variant));
             }
             for (number, option) in own.iter_mut().enumerate() {
                 let mut used: Vec<i64> = variants
