@@ -19,6 +19,7 @@ mod categories;
 mod cms;
 mod customers;
 mod images;
+mod marks;
 mod prices;
 mod products;
 mod reviews;
@@ -104,6 +105,8 @@ pub struct Magento {
     http: reqwest::Client,
     /// The mark of Magento's data when the memory was last compared with it.
     version: std::sync::Mutex<Option<String>>,
+    /// With it Magento says what it has changed, see [`Magento::follow_cache`].
+    marks: Option<marks::Marks>,
 }
 
 /// How long settings, stores and attributes are remembered.
@@ -119,6 +122,7 @@ impl Magento {
             options,
             cache: cache::Cache::default(),
             version: std::sync::Mutex::new(None),
+            marks: None,
             http: http.build().expect("an HTTP client"),
         }
     }
@@ -154,6 +158,71 @@ impl Magento {
         F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
     {
         self.cache.by_ids(&space, ids, self.memory(), load).await
+    }
+
+    /// [`Magento::by_ids`] for what belongs to a product: read again after Magento has changed the product.
+    pub(crate) async fn of_products<T, F, L>(
+        &self,
+        space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        T: Clone + Send + Sync + 'static,
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        self.follow(marks::Of::Product, ids).await;
+        self.by_ids(format!("{} {space}", marks::Of::Product.space()), ids, load)
+            .await
+    }
+
+    /// [`Magento::by_ids`] for what belongs to a category.
+    pub(crate) async fn of_categories<T, F, L>(
+        &self,
+        space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        T: Clone + Send + Sync + 'static,
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        self.follow(marks::Of::Category, ids).await;
+        self.by_ids(
+            format!("{} {space}", marks::Of::Category.space()),
+            ids,
+            load,
+        )
+        .await
+    }
+
+    /// Takes out of the memory what Magento has cleared in its cache since these ids were last read.
+    async fn follow(&self, of: marks::Of, ids: &[i64]) {
+        let Some(marks) = &self.marks else { return };
+        if self.memory().is_zero() {
+            return;
+        }
+        let changed = marks.changed(of, ids).await;
+        self.cache.forget_ids(of.space(), &changed.ids);
+        if changed.by_magento {
+            // which products a list or a search shows may be another answer now
+            self.cache.forget_keys();
+        }
+    }
+
+    /// Lets Magento say what it has changed: the memory follows the tags Magento clears in its Redis cache,
+    /// see [`marks`]. `url`: the Redis and the database of it that Magento's cache uses; `prefix`: `id_prefix`
+    /// of app/etc/env.php; `format`: `symfony` (new versions of Magento) or `zend`.
+    pub async fn follow_cache(
+        &mut self,
+        url: &str,
+        prefix: &str,
+        format: &str,
+    ) -> std::result::Result<(), String> {
+        self.marks = Some(marks::Marks::connect(url, prefix, format).await?);
+        Ok(())
     }
 
     /// What `load` gives for this key, from the memory when it is there.

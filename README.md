@@ -206,16 +206,28 @@ of queries):
 No query was slow: each took 0.3 to 0.8 ms, but a product page sent 35 of them one after another. Rust itself was
 never the slow part.
 
-**The memory stays true to Magento** in two ways. Every few seconds one small query asks Magento whether a product, a
-category, a CMS page or block, a setting or an address was saved or an indexer has run, and then the memory starts
-again. And nothing is kept longer than `MAGENTO_MEMORY_SECONDS`: what changes without such a mark, as the stock after
-an order, is seen after that time at the latest (the cart and the order always go through Magento, which checks the
-stock itself).
+**Magento itself says what it has changed.** Nobody asks Magento or its database "anything new?". Where Magento
+keeps its cache in Redis (`MAGENTO_CACHE_REDIS`), RustGento writes one small entry there for every product and
+category it has in the memory, the way Magento writes its own entries and under the tag Magento clears when it saves
+that product or category (`CAT_P_12`, `CAT_C_5`). Magento then deletes the entry together with its own, and RustGento
+reads that one product again, the others stay. The data itself never leaves the memory of the application: Redis only
+carries Magento's word. Magento needs no module and no Varnish for it, only the same Redis, the same database of it
+and the `id_prefix` of `app/etc/env.php`. It is the way Laragento and NodeJento follow Magento too. An id is looked
+at in Redis once a second at most, in one call for all the ids of a list.
+
+Nothing is kept longer than `MAGENTO_MEMORY_SECONDS`, so a shop whose Magento has no Redis cache sees a change after
+that time at the latest (the cart and the order always go through Magento, which checks the stock itself). With the
+Redis cache followed, the time can be long. For a shop without Redis there is also `MAGENTO_MEMORY_CHECK_SECONDS`:
+one query to the database that often, and the memory starts again when Magento has saved something. It is off by
+default.
 
 | Variable | Default | |
 |---|---|---|
 | `MAGENTO_MEMORY_SECONDS` | `60` | How long data stays in the memory; `0` switches the memory off, every request reads the database |
-| `MAGENTO_MEMORY_CHECK_SECONDS` | `5` | How often Magento is asked whether it has changed; `0` leaves the memory to its time alone |
+| `MAGENTO_CACHE_REDIS` | unset | `redis://host:6379/0`: the Redis and the database of it where Magento keeps its cache. With it Magento itself says what it has changed |
+| `MAGENTO_CACHE_PREFIX` | empty | `id_prefix` of the cache in Magento's `app/etc/env.php` |
+| `MAGENTO_CACHE_FORMAT` | `symfony` | `symfony` for new versions of Magento, `zend` for 2.4.8 and older |
+| `MAGENTO_MEMORY_CHECK_SECONDS` | `0` | For a shop without a Redis cache: how often the database is asked whether Magento has changed; `0`: not at all |
 | `MAGENTO_MEMORY_WARM` | unset | `1` reads the whole catalog of the default store view into the memory at the start: the demo store's 2,046 products take 0.6 s and about 32 MB (the process grows from 9 MB to 41 MB) |
 
 `/graphql` and every page of the shop answer with a `Server-Timing` header: `sql`, `search`, `magento` and `rust` in

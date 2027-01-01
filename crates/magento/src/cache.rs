@@ -125,6 +125,22 @@ impl Cache {
         self.kept.load(Ordering::Relaxed)
     }
 
+    /// Forgets these ids in the spaces whose names begin with `of`.
+    pub fn forget_ids(&self, of: &str, ids: &[i64]) {
+        let mut gone = 0;
+        for (name, space) in self.by_id.lock().unwrap().iter_mut() {
+            if name.starts_with(of) {
+                gone += ids.iter().filter(|id| space.remove(id).is_some()).count();
+            }
+        }
+        self.kept.fetch_sub(gone, Ordering::Relaxed);
+    }
+
+    /// Forgets what is kept by a key: the answers of the search engine, the addresses, the settings.
+    pub fn forget_keys(&self) {
+        self.by_key.lock().unwrap().clear();
+    }
+
     pub fn clear(&self) {
         self.by_key.lock().unwrap().clear();
         self.by_id.lock().unwrap().clear();

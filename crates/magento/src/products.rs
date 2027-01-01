@@ -160,7 +160,7 @@ impl Products<'_> {
                 .collect())
         };
         let space = format!("products of website {}", store.website_id);
-        let rows: HashMap<i64, Row> = m.by_ids(space, &ids, load).await?;
+        let rows: HashMap<i64, Row> = m.of_products(space, &ids, load).await?;
         let seen = |id: &i64| {
             let own = &values[id];
             let visibility = own
@@ -369,7 +369,7 @@ impl Products<'_> {
             Ok(found)
         };
         // the links of every kind are kept together, in the order of the admin for each product
-        let mut found = self.0.by_ids("links".to_string(), &ids, load).await?;
+        let mut found = self.0.of_products("links".to_string(), &ids, load).await?;
         let rows: Vec<Row> = ids
             .iter()
             .flat_map(|id| found.remove(id).unwrap_or_default())

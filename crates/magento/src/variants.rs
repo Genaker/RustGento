@@ -13,7 +13,7 @@ impl Variants<'_> {
             "offers", store.website_id, store.customer_group_id
         );
         let load = |ids: Vec<i64>| async move { self.offers_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn offers_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
@@ -44,7 +44,7 @@ impl Variants<'_> {
     pub async fn options(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Value>>> {
         let space = format!("variant options {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.options_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn options_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Value>>> {
@@ -182,7 +182,7 @@ impl Variants<'_> {
     pub async fn groups(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
         let space = "groups".to_string();
         let load = |ids: Vec<i64>| async move { self.groups_of(&ids).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn groups_of(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {

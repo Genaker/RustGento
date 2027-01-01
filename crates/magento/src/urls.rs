@@ -105,7 +105,11 @@ impl Urls<'_> {
     pub async fn of(&self, kind: &str, ids: &[i64], store: &Store) -> Result<HashMap<i64, String>> {
         let space = format!("urls {kind} {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.of_ids(kind, &ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        match kind {
+            "product" => self.0.of_products(space, ids, load).await,
+            "category" => self.0.of_categories(space, ids, load).await,
+            _ => self.0.by_ids(space, ids, load).await,
+        }
     }
 
     async fn of_ids(&self, kind: &str, ids: &[i64], store: &Store) -> Result<HashMap<i64, String>> {

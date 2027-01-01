@@ -44,10 +44,9 @@ async fn main() -> anyhow::Result<()> {
     // `/graphql` is Magento's schema, answered from the database by the
     // `magento` library. A query that is not valid in Magento's schema goes
     // to RustGento's own schema, as before.
-    let shop = Arc::new(magento::Magento::new(
-        rest_state.pool.clone(),
-        magento::Options::from_env(),
-    ));
+    let mut shop = magento::Magento::new(rest_state.pool.clone(), magento::Options::from_env());
+    follow_cache(&mut shop).await;
+    let shop = Arc::new(shop);
     memory(shop.clone());
     let graphql_router = magento_graphql::router(
         shop.clone(),
@@ -122,10 +121,28 @@ async fn timing(
     response
 }
 
+/// `MAGENTO_CACHE_REDIS=redis://host:6379/0`: the Redis cache of Magento. With
+/// it Magento itself says what it has changed: the memory follows the tags
+/// Magento clears there. `MAGENTO_CACHE_PREFIX`: `id_prefix` of Magento's
+/// app/etc/env.php; `MAGENTO_CACHE_FORMAT`: `symfony` (default) or `zend`.
+async fn follow_cache(shop: &mut magento::Magento) {
+    let setting = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let Some(url) = setting("MAGENTO_CACHE_REDIS") else {
+        return;
+    };
+    let prefix = setting("MAGENTO_CACHE_PREFIX").unwrap_or_default();
+    let format = setting("MAGENTO_CACHE_FORMAT").unwrap_or_else(|| "symfony".to_string());
+    match shop.follow_cache(&url, &prefix, &format).await {
+        Ok(()) => tracing::info!("the memory follows the Redis cache of Magento"),
+        Err(problem) => tracing::warn!("the Redis cache of Magento is not followed: {problem}"),
+    }
+}
+
 /// Keeps the catalog in the memory of the application true to Magento, and
 /// with `MAGENTO_MEMORY_WARM=1` reads the whole catalog into it at the start.
-/// `MAGENTO_MEMORY_CHECK_SECONDS` (5): how often Magento is asked whether it
-/// has changed; 0 leaves the memory to its time alone.
+/// `MAGENTO_MEMORY_CHECK_SECONDS` (0: not at all): how often the database is
+/// asked whether Magento has changed, for a shop whose Magento has no Redis
+/// cache to follow.
 fn memory(shop: Arc<magento::Magento>) {
     if shop.memory().is_zero() {
         return;
@@ -134,7 +151,7 @@ fn memory(shop: Arc<magento::Magento>) {
         let value = std::env::var(name).ok();
         value.and_then(|value| value.parse().ok()).unwrap_or(or)
     };
-    let every = number("MAGENTO_MEMORY_CHECK_SECONDS", 5);
+    let every = number("MAGENTO_MEMORY_CHECK_SECONDS", 0);
     if every > 0 {
         let shop = shop.clone();
         tokio::spawn(async move { shop.watch(std::time::Duration::from_secs(every)).await });

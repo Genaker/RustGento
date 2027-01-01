@@ -19,7 +19,7 @@ impl Prices<'_> {
             "price index", store.website_id, store.customer_group_id
         );
         let load = |ids: Vec<i64>| async move { self.index_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn index_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Row>> {
@@ -52,7 +52,7 @@ impl Prices<'_> {
             "prices without old rules", store.website_id, store.customer_group_id
         );
         let load = |ids: Vec<i64>| async move { self.without_old_rules_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn without_old_rules_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, f64>> {
@@ -134,7 +134,7 @@ impl Prices<'_> {
             "tier prices", store.website_id, store.customer_group_id
         );
         let load = |ids: Vec<i64>| async move { self.tiers_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn tiers_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {

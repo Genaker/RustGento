@@ -166,3 +166,114 @@ async fn the_whole_catalog_in_the_memory() {
         );
     }
 }
+
+/// What Magento does in its Redis cache when it clears a tag, in the format of new and of older versions:
+/// it deletes the entries that are listed under the tag and under its own general tags.
+async fn magento_clears(redis: &mut redis::aio::MultiplexedConnection, format: &str, tag: &str) {
+    let (list, entry) = match format {
+        "zend" => ("zc:ti:rgt_", "zc:k:"),
+        _ => ("cache:tags:rgt_", "rgt_:"),
+    };
+    let lists = [tag, "MAGE", "FPC"].map(|tag| format!("{list}{tag}"));
+    let ids: Vec<String> = redis::cmd("SINTER")
+        .arg(&lists)
+        .query_async(redis)
+        .await
+        .unwrap();
+    assert!(!ids.is_empty(), "{format}: nothing is listed under {tag}");
+    let names: Vec<String> = ids.iter().map(|id| format!("{entry}{id}")).collect();
+    let _: i64 = redis::cmd("DEL")
+        .arg(&names)
+        .query_async(redis)
+        .await
+        .unwrap();
+}
+
+/// Takes the entries of this test out of Redis.
+async fn tidy(redis: &mut redis::aio::MultiplexedConnection) {
+    for pattern in [
+        "rgt_:*",
+        "zc:k:rgt_*",
+        "zc:ti:rgt_*",
+        "cache:tags:rgt_*",
+        "cache:id_tags:rgt_*",
+    ] {
+        let names: Vec<String> = redis::cmd("KEYS")
+            .arg(pattern)
+            .query_async(redis)
+            .await
+            .unwrap();
+        if !names.is_empty() {
+            let _: i64 = redis::cmd("DEL")
+                .arg(&names)
+                .query_async(redis)
+                .await
+                .unwrap();
+        }
+    }
+    let tags: Vec<String> = redis::cmd("SMEMBERS")
+        .arg("zc:tags")
+        .query_async(redis)
+        .await
+        .unwrap();
+    let ours: Vec<&String> = tags.iter().filter(|tag| tag.starts_with("rgt_")).collect();
+    if !ours.is_empty() {
+        let _: i64 = redis::cmd("SREM")
+            .arg("zc:tags")
+            .arg(&ours)
+            .query_async(redis)
+            .await
+            .unwrap();
+    }
+}
+
+/// Magento saves a product and clears its tag in its own cache: only then, and only that product, is read
+/// again. Nobody asks the database whether something has changed. Needs `COMPARE_REDIS_URL`.
+#[tokio::test]
+async fn magento_says_what_it_has_changed() {
+    let (Some(databases), Ok(url)) = (databases().await, std::env::var("COMPARE_REDIS_URL")) else {
+        eprintln!("skipped: COMPARE_REDIS_URL is not set");
+        return;
+    };
+    let client = redis::Client::open(url.as_str()).unwrap();
+    let mut redis = client.get_multiplexed_async_connection().await.unwrap();
+    for db in databases {
+        for format in ["symfony", "zend"] {
+            let name = format!("{} {format}", db.driver().name());
+            tidy(&mut redis).await;
+            let mut kept = shop(db.clone(), 3600);
+            kept.follow_cache(&url, "rgt_", format).await.unwrap();
+            let first = products(&kept).await.0;
+            let again = products(&kept).await;
+            assert_eq!(again.1, 1, "{name}: all of it is in the memory");
+            let id = first[2]["id"].as_i64().unwrap();
+            let whole = kept.remembered();
+
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert_eq!(
+                products(&kept).await.1,
+                1,
+                "{name}: Magento has cleared nothing"
+            );
+
+            magento_clears(&mut redis, format, &format!("CAT_P_{id}")).await;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let after = products(&kept).await;
+            assert!(after.1 > 1, "{name}: the product is read again");
+            assert_eq!(after.0, first, "{name}");
+            assert_eq!(
+                kept.remembered(),
+                whole,
+                "{name}: the other products stayed"
+            );
+            // what was read while Magento's word arrived is read once more
+            products(&kept).await;
+            assert_eq!(
+                products(&kept).await.1,
+                1,
+                "{name}: and it is in the memory again"
+            );
+        }
+    }
+    tidy(&mut redis).await;
+}

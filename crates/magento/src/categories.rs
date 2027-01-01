@@ -144,10 +144,12 @@ impl Categories<'_> {
             }
             Ok(found)
         };
-        let found = self
-            .0
-            .by_ids(format!("categories by {column}"), ids, load)
-            .await?;
+        let space = format!("categories by {column}");
+        // the children of a category are not under its tag: they stay for the time of the memory
+        let found = match column {
+            "entity_id" => self.0.of_categories(space, ids, load).await?,
+            _ => self.0.by_ids(space, ids, load).await?,
+        };
         let mut rows: Vec<Row> = found.into_values().flatten().collect();
         rows.sort_by_key(|row| (row.int("position"), row.int("entity_id")));
         Ok(rows)
@@ -190,7 +192,7 @@ impl Categories<'_> {
     pub async fn of_products(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<i64>>> {
         let space = format!("categories of products {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.of_products_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn of_products_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<i64>>> {

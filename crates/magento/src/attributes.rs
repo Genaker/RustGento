@@ -105,8 +105,10 @@ impl Attributes<'_> {
                 .map(|(id, values)| (id, Arc::new(values)))
                 .collect())
         };
-        let kept: HashMap<i64, Arc<HashMap<String, String>>> =
-            self.0.by_ids(space, ids, load).await?;
+        let kept: HashMap<i64, Arc<HashMap<String, String>>> = match entity {
+            Entity::Product => self.0.of_products(space, ids, load).await?,
+            Entity::Category => self.0.of_categories(space, ids, load).await?,
+        };
         Ok(kept
             .into_iter()
             .map(|(id, values)| {

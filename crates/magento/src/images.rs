@@ -59,7 +59,7 @@ impl Images<'_> {
     pub async fn galleries(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         let space = format!("galleries {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.galleries_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn galleries_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {

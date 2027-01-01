@@ -37,8 +37,10 @@ impl Stock<'_> {
                 .map(|row| (row.int("product_id"), true))
                 .collect())
         };
-        let found: std::collections::HashMap<i64, bool> =
-            self.0.by_ids("in stock".to_string(), ids, load).await?;
+        let found: std::collections::HashMap<i64, bool> = self
+            .0
+            .of_products("in stock".to_string(), ids, load)
+            .await?;
         Ok(found.into_keys().collect())
     }
 

@@ -9,7 +9,7 @@ impl Reviews<'_> {
     pub async fn summary(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, (f64, i64)>> {
         let space = format!("review summary {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.summary_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn summary_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, (f64, i64)>> {
@@ -40,7 +40,7 @@ impl Reviews<'_> {
     pub async fn of_products(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
         let space = format!("reviews {}", store.store_id);
         let load = |ids: Vec<i64>| async move { self.of_products_of(&ids, store).await };
-        self.0.by_ids(space, ids, load).await
+        self.0.of_products(space, ids, load).await
     }
 
     async fn of_products_of(&self, ids: &[i64], store: &Store) -> Result<HashMap<i64, Vec<Row>>> {
