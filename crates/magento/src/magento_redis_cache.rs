@@ -112,18 +112,10 @@ impl MagentoRedisCache {
         pipe.query_async(&mut self.redis.clone()).await
     }
 
-    /// For each key, whether its entry is still there: Magento has not cleared a tag of it.
-    pub async fn has(&self, keys: &[String]) -> redis::RedisResult<Vec<bool>> {
-        let mut pipe = redis::pipe();
-        for key in keys {
-            pipe.cmd("EXISTS").arg(self.name(key));
-        }
-        pipe.query_async(&mut self.redis.clone()).await
-    }
-
     /// For each key the value of its entry; `None`: Magento has cleared it, or it was never written.
-    #[allow(dead_code)]
+    /// One call to Redis for all of them.
     pub async fn read(&self, keys: &[String]) -> redis::RedisResult<Vec<Option<String>>> {
+        let started = std::time::Instant::now();
         let mut pipe = redis::pipe();
         for key in keys {
             match self.zend {
@@ -131,7 +123,9 @@ impl MagentoRedisCache {
                 false => pipe.cmd("GET").arg(self.name(key)),
             };
         }
-        pipe.query_async(&mut self.redis.clone()).await
+        let found = pipe.query_async(&mut self.redis.clone()).await;
+        crate::Meter::add("cache", &format!("{} entries", keys.len()), started);
+        found
     }
 
     /// As Magento makes an id.

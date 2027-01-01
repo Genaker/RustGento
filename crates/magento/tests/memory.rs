@@ -60,7 +60,9 @@ async fn products(shop: &Magento) -> (Vec<Value>, usize) {
         (products.unwrap(), tree.unwrap().len(), urls)
     };
     let ((products, _, _), parts) = Meter::of(work).await;
-    (products, parts.len())
+    // what is read from the cache of Magento is not a query
+    let queries = parts.iter().filter(|part| part.kind != "cache");
+    (products, queries.count())
 }
 
 #[tokio::test]
@@ -227,8 +229,9 @@ async fn tidy(redis: &mut redis::aio::MultiplexedConnection) {
     }
 }
 
-/// Magento saves a product and clears its tag in its own cache: only then, and only that product, is read
-/// again. Nobody asks the database whether something has changed. Needs `COMPARE_REDIS_URL`.
+/// What belongs to products and categories is kept in the Redis cache of Magento. Magento saves a product
+/// and clears its tag there: that product, and only that one, is read from the database again. Nobody asks
+/// whether something has changed. Needs `COMPARE_REDIS_URL`.
 #[tokio::test]
 async fn magento_says_what_it_has_changed() {
     let (Some(databases), Ok(url)) = (databases().await, std::env::var("COMPARE_REDIS_URL")) else {
@@ -242,10 +245,12 @@ async fn magento_says_what_it_has_changed() {
             let name = format!("{} {format}", db.driver().name());
             tidy(&mut redis).await;
             let mut kept = shop(db.clone(), 3600);
-            kept.follow_cache(&url, "rgt_", format).await.unwrap();
+            kept.use_cache_of_magento(&url, "rgt_", format)
+                .await
+                .unwrap();
             let first = products(&kept).await.0;
             let again = products(&kept).await;
-            assert_eq!(again.1, 1, "{name}: all of it is in the memory");
+            assert_eq!(again.1, 1, "{name}: all of it is in the cache of Magento");
             let id = first[2]["id"].as_i64().unwrap();
             let whole = kept.remembered();
 
@@ -271,7 +276,7 @@ async fn magento_says_what_it_has_changed() {
             assert_eq!(
                 products(&kept).await.1,
                 1,
-                "{name}: and it is in the memory again"
+                "{name}: and it is in the cache again"
             );
         }
     }

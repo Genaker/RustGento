@@ -20,7 +20,6 @@ mod cms;
 mod customers;
 mod images;
 mod magento_redis_cache;
-mod marks;
 mod prices;
 mod products;
 mod reviews;
@@ -81,6 +80,9 @@ pub struct Options {
     /// For how many seconds what was read from the database stays in the memory of the application;
     /// 0: nothing is kept, every request reads the database. Without a value: 60.
     pub memory_seconds: Option<u64>,
+    /// For how many seconds an entry stays in the Redis cache of Magento when Magento does not take it
+    /// away earlier. Without a value: an hour.
+    pub cache_seconds: Option<u64>,
 }
 
 impl Options {
@@ -95,6 +97,9 @@ impl Options {
             memory_seconds: std::env::var("MAGENTO_MEMORY_SECONDS")
                 .ok()
                 .and_then(|seconds| seconds.parse().ok()),
+            cache_seconds: std::env::var("MAGENTO_CACHE_SECONDS")
+                .ok()
+                .and_then(|seconds| seconds.parse().ok()),
         }
     }
 }
@@ -107,7 +112,7 @@ pub struct Magento {
     /// The mark of Magento's data when the memory was last compared with it.
     version: std::sync::Mutex<Option<String>>,
     /// With it Magento says what it has changed, see [`Magento::follow_cache`].
-    marks: Option<marks::Marks>,
+    shared: Option<magento_redis_cache::MagentoRedisCache>,
 }
 
 /// How long settings, stores and attributes are remembered.
@@ -123,7 +128,7 @@ impl Magento {
             options,
             cache: cache::Cache::default(),
             version: std::sync::Mutex::new(None),
-            marks: None,
+            shared: None,
             http: http.build().expect("an HTTP client"),
         }
     }
@@ -161,7 +166,8 @@ impl Magento {
         self.cache.by_ids(&space, ids, self.memory(), load).await
     }
 
-    /// [`Magento::by_ids`] for what belongs to a product: read again after Magento has changed the product.
+    /// [`Magento::by_ids`] for what belongs to a product. Where Magento's Redis cache is used, it is kept
+    /// there under the tag of the product, and Magento takes it away when it saves the product.
     pub(crate) async fn of_products<T, F, L>(
         &self,
         space: String,
@@ -169,16 +175,14 @@ impl Magento {
         load: L,
     ) -> Result<std::collections::HashMap<i64, T>>
     where
-        T: Clone + Send + Sync + 'static,
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
         L: FnOnce(Vec<i64>) -> F,
         F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
     {
-        self.follow(marks::Of::Product, ids).await;
-        self.by_ids(format!("{} {space}", marks::Of::Product.space()), ids, load)
-            .await
+        self.tagged("CAT_P", space, ids, load).await
     }
 
-    /// [`Magento::by_ids`] for what belongs to a category.
+    /// [`Magento::by_ids`] for what belongs to a category, under the tag of the category.
     pub(crate) async fn of_categories<T, F, L>(
         &self,
         space: String,
@@ -186,44 +190,89 @@ impl Magento {
         load: L,
     ) -> Result<std::collections::HashMap<i64, T>>
     where
-        T: Clone + Send + Sync + 'static,
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
         L: FnOnce(Vec<i64>) -> F,
         F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
     {
-        self.follow(marks::Of::Category, ids).await;
-        self.by_ids(
-            format!("{} {space}", marks::Of::Category.space()),
-            ids,
-            load,
-        )
-        .await
+        self.tagged("CAT_C", space, ids, load).await
     }
 
-    /// Takes out of the memory what Magento has cleared in its cache since these ids were last read.
-    async fn follow(&self, of: marks::Of, ids: &[i64]) {
-        let Some(marks) = &self.marks else { return };
-        if self.memory().is_zero() {
-            return;
+    /// id => what `load` gives for it, from the Redis cache of Magento: one call reads all the ids, `load`
+    /// gets those that are not there, and they are written under Magento's tag `{tag}_{id}`. Nobody has to
+    /// clear them: Magento does, with its own entries. Without that cache: the memory of the application.
+    async fn tagged<T, F, L>(
+        &self,
+        tag: &str,
+        space: String,
+        ids: &[i64],
+        load: L,
+    ) -> Result<std::collections::HashMap<i64, T>>
+    where
+        T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
+        L: FnOnce(Vec<i64>) -> F,
+        F: std::future::Future<Output = Result<std::collections::HashMap<i64, T>>>,
+    {
+        let Some(shared) = self.shared.as_ref().filter(|_| !self.memory().is_zero()) else {
+            return self.by_ids(space, ids, load).await;
+        };
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
         }
-        let changed = marks.changed(of, ids).await;
-        self.cache.forget_ids(of.space(), &changed.ids);
-        if changed.by_magento {
-            // which products a list or a search shows may be another answer now
-            self.cache.forget_keys();
+        let mut asked: Vec<i64> = ids.to_vec();
+        asked.sort_unstable();
+        asked.dedup();
+        let key = |id: &i64| format!("{space} {id}");
+        let keys: Vec<String> = asked.iter().map(key).collect();
+        let kept = shared.read(&keys).await.unwrap_or_else(|problem| {
+            tracing::warn!("the cache of Magento does not answer: {problem}");
+            vec![None; keys.len()]
+        });
+        let mut found = std::collections::HashMap::with_capacity(asked.len());
+        let mut missing = Vec::new();
+        for (id, value) in asked.iter().zip(kept) {
+            // an entry says what the database has for the id, or that it has nothing
+            match value.and_then(|value| serde_json::from_str::<Option<T>>(&value).ok()) {
+                Some(Some(value)) => {
+                    found.insert(*id, value);
+                }
+                Some(None) => {}
+                None => missing.push(*id),
+            }
         }
+        if missing.is_empty() {
+            return Ok(found);
+        }
+        let loaded = load(missing.clone()).await?;
+        let entries: Vec<magento_redis_cache::Entry> = missing
+            .iter()
+            .map(|id| magento_redis_cache::Entry {
+                key: key(id),
+                value: serde_json::to_string(&loaded.get(id)).unwrap_or_else(|_| "null".into()),
+                tags: vec![format!("{tag}_{id}")],
+            })
+            .collect();
+        if let Err(problem) = shared
+            .write(&entries, self.options.cache_seconds.unwrap_or(3600))
+            .await
+        {
+            tracing::warn!("the cache of Magento takes no entry: {problem}");
+        }
+        found.extend(loaded);
+        Ok(found)
     }
 
-    /// Lets Magento say what it has changed: the memory follows the tags Magento clears in its Redis cache,
-    /// through a `MagentoRedisCache`. `url`: the Redis and the database of it that Magento's cache uses; `prefix`: `id_prefix`
-    /// of app/etc/env.php; `format`: `symfony` (new versions of Magento) or `zend`.
-    pub async fn follow_cache(
+    /// Keeps what belongs to products and categories in the Redis cache of Magento instead of the memory of
+    /// the application, see `MagentoRedisCache`: Magento itself takes away what it has changed. `url`: the
+    /// Redis and the database of it that Magento's cache uses; `prefix`: `id_prefix` of app/etc/env.php;
+    /// `format`: `symfony` (new versions of Magento) or `zend`.
+    pub async fn use_cache_of_magento(
         &mut self,
         url: &str,
         prefix: &str,
         format: &str,
     ) -> std::result::Result<(), String> {
         let cache = magento_redis_cache::MagentoRedisCache::connect(url, prefix, format).await?;
-        self.marks = Some(marks::Marks::new(cache));
+        self.shared = Some(cache);
         Ok(())
     }
 

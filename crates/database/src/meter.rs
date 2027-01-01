@@ -50,7 +50,7 @@ pub fn server_timing(parts: &[Part], total: Duration) -> String {
     let ms = |time: Duration| time.as_secs_f64() * 1000.0;
     let mut waited = Duration::ZERO;
     let mut header = Vec::new();
-    for kind in ["sql", "search", "magento"] {
+    for kind in ["sql", "search", "cache", "magento"] {
         let own: Vec<&Part> = parts.iter().filter(|part| part.kind == kind).collect();
         if own.is_empty() {
             continue;

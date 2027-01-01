@@ -58,7 +58,9 @@ async fn magento_itself_says_what_it_has_changed() {
         ..Options::default()
     };
     let mut shop = Magento::new(db, options);
-    shop.follow_cache(&redis, &prefix, &format).await.unwrap();
+    shop.use_cache_of_magento(&redis, &prefix, &format)
+        .await
+        .unwrap();
 
     product(&shop).await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
